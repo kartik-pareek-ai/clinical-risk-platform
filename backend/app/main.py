@@ -17,13 +17,18 @@ logging.basicConfig(level=get_settings().log_level)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    await create_pool(settings)
-    await create_redis(settings)
+    pool_open = redis_open = False
     try:
+        await create_pool(settings)
+        pool_open = True
+        await create_redis(settings)
+        redis_open = True
         yield
     finally:
-        await close_redis()
-        await close_pool()
+        if redis_open:
+            await close_redis()
+        if pool_open:
+            await close_pool()
 
 
 app = FastAPI(

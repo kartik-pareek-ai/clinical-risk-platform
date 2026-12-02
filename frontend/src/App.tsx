@@ -63,12 +63,10 @@ function RiskCard({ row }: { row: RiskRow }) {
 }
 
 function authHeaders(): Record<string, string> {
-  // Phase 0: token sourced from VITE_API_TOKEN (build-time) or a token the
-  // user pasted into session storage during local dev. Phase 4 replaces
-  // this with a real OIDC sign-in flow.
+  // Dev-only: session-scoped token pasted into the header input. Never a
+  // build-time variable — Vite embeds VITE_* values into the public bundle.
   const token =
-    import.meta.env.VITE_API_TOKEN ??
-    (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('api_token') : null)
+    typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('api_token') : null
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
@@ -78,20 +76,22 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false
+    let seq = 0
     const load = () => {
+      const my = ++seq
       fetch('/api/v1/risk?limit=50', { headers: authHeaders() })
         .then((r) => {
           if (!r.ok) throw new Error(`HTTP ${r.status}`)
           return r.json()
         })
         .then((d) => {
-          if (!cancelled) {
+          if (!cancelled && my === seq) {
             setRows(d.patients ?? [])
             setError(null)
           }
         })
         .catch((e) => {
-          if (!cancelled) setError(e.message)
+          if (!cancelled && my === seq) setError(e.message)
         })
     }
     load()

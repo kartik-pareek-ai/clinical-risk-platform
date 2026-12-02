@@ -59,9 +59,13 @@ class Settings(BaseSettings):
     def dsn(self) -> str:
         if self.database_url:
             return self.database_url
+        from urllib.parse import quote
+
         app_password = self.postgres_app_password or self.postgres_password
+        user = quote(self.postgres_user, safe="")
+        password = quote(app_password, safe="")
         return (
-            f"postgresql://{self.postgres_user}:{app_password}"
+            f"postgresql://{user}:{password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 

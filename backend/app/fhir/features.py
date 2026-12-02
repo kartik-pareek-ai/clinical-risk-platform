@@ -7,7 +7,7 @@ Latest-value-wins is enforced by clinical time (`effectiveDateTime` /
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 LOINC_MAP = {
@@ -22,27 +22,29 @@ LOINC_MAP = {
 }
 
 
+def _parse_ts(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
+
 def _clinical_time(resource: dict[str, Any]) -> datetime:
-    """Best-effort clinical timestamp; naive/unparseable → datetime.min."""
-    effective = resource.get("effectiveDateTime")
-    if isinstance(effective, str):
-        try:
-            return datetime.fromisoformat(effective.replace("Z", "+00:00"))
-        except ValueError:
-            pass
-    period = resource.get("effectivePeriod")
-    if isinstance(period, dict) and isinstance(period.get("start"), str):
-        try:
-            return datetime.fromisoformat(period["start"].replace("Z", "+00:00"))
-        except ValueError:
-            pass
-    issued = resource.get("issued")
-    if isinstance(issued, str):
-        try:
-            return datetime.fromisoformat(issued.replace("Z", "+00:00"))
-        except ValueError:
-            pass
-    return datetime.min
+    """Best-effort clinical timestamp; unparseable/missing → aware datetime.min."""
+    for candidate in (
+        resource.get("effectiveDateTime"),
+        (resource.get("effectivePeriod") or {}).get("start")
+        if isinstance(resource.get("effectivePeriod"), dict)
+        else None,
+        resource.get("issued"),
+    ):
+        ts = _parse_ts(candidate)
+        if ts is not None:
+            return ts
+    return datetime.min.replace(tzinfo=timezone.utc)
 
 
 def observation_to_feature(resource: dict[str, Any]) -> tuple[str, float, datetime] | None:
