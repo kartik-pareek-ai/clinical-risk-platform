@@ -16,9 +16,9 @@ from app.sas.base import ScoreResult, risk_band
 _FEATURE_WEIGHTS = {
     "heart_rate": 0.22,
     "respiratory_rate": 0.20,
-    "systolic_bp": -0.18,   # hypotension raises risk → inverted below
+    "systolic_bp": 0.18,    # contribution inverts value: lower BP → higher contrib
     "temperature": 0.15,
-    "spo2": -0.15,
+    "spo2": 0.15,           # contribution inverts value: lower SpO2 → higher contrib
     "wbc": 0.10,
 }
 

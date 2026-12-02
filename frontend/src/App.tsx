@@ -62,18 +62,44 @@ function RiskCard({ row }: { row: RiskRow }) {
   )
 }
 
+function authHeaders(): Record<string, string> {
+  // Phase 0: token sourced from VITE_API_TOKEN (build-time) or a token the
+  // user pasted into session storage during local dev. Phase 4 replaces
+  // this with a real OIDC sign-in flow.
+  const token =
+    import.meta.env.VITE_API_TOKEN ??
+    (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('api_token') : null)
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
 export default function App() {
   const [rows, setRows] = useState<RiskRow[]>([])
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    fetch('/api/v1/risk?limit=50')
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`)
-        return r.json()
-      })
-      .then((d) => setRows(d.patients ?? []))
-      .catch((e) => setError(e.message))
+    let cancelled = false
+    const load = () => {
+      fetch('/api/v1/risk?limit=50', { headers: authHeaders() })
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`)
+          return r.json()
+        })
+        .then((d) => {
+          if (!cancelled) {
+            setRows(d.patients ?? [])
+            setError(null)
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) setError(e.message)
+        })
+    }
+    load()
+    const timer = setInterval(load, 10_000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
   }, [])
 
   return (
@@ -84,9 +110,17 @@ export default function App() {
             <h1 className="text-lg font-semibold">Clinical Risk Dashboard</h1>
             <p className="text-xs text-neutral-500">Sepsis early warning · decision support only</p>
           </div>
-          <span className="rounded-full bg-neutral-100 dark:bg-neutral-800 px-3 py-1 text-xs text-neutral-500">
-            tenant: clinical
-          </span>
+          <div className="flex items-center gap-3">
+            <input
+              type="password"
+              placeholder="API token (dev)"
+              className="w-44 rounded-md border border-neutral-300 bg-transparent px-2 py-1 text-xs dark:border-neutral-700"
+              onChange={(e) => sessionStorage.setItem('api_token', e.target.value)}
+            />
+            <span className="rounded-full bg-neutral-100 dark:bg-neutral-800 px-3 py-1 text-xs text-neutral-500">
+              tenant: clinical
+            </span>
+          </div>
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-6 py-6">

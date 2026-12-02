@@ -42,7 +42,10 @@ class AuditEvent:
 async def append_audit(conn: asyncpg.Connection, event: AuditEvent) -> str:
     """Append one event to the chain. Caller supplies a connection already
     scoped to the tenant via `app.tenant_id` (RLS applies to SELECTs too).
+    A per-tenant advisory lock serializes appends so concurrent writers
+    cannot fork the chain.
     """
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", event.tenant_id)
     payload_hash = canonical_hash(event.payload)
     head = await conn.fetchrow(
         "SELECT id, chain_hash FROM audit_log WHERE tenant_id = $1 ORDER BY id DESC LIMIT 1",

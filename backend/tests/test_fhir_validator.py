@@ -55,6 +55,12 @@ def test_intra_bundle_duplicates_deduped():
     assert len(out) == 1
 
 
+def test_non_string_resource_type_rejected():
+    bad = {"resourceType": ["Patient"], "id": "x"}
+    with pytest.raises(FhirValidationError):
+        validate_bundle(make_bundle([bad]))
+
+
 def test_patient_self_reference():
     out = validate_bundle(make_bundle([patient("p9")]))
     assert out[0].patient_ref == "p9"

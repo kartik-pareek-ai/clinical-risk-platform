@@ -1,7 +1,12 @@
--- Role bootstrap for clinical_risk platform.
--- Passwords are injected via POSTGRES_* env at first boot (dev only).
--- In production these roles are provisioned by IaC with secrets from KMS.
+#!/bin/bash
+# Role bootstrap — runs as the POSTGRES_USER bootstrap superuser.
+# The runtime `app` role is a plain LOGIN role (no SUPERUSER/BYPASSRLS)
+# so Postgres RLS actually constrains it.
+set -euo pipefail
 
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+  -v app_password="$POSTGRES_APP_PASSWORD" \
+  -v audit_password="$POSTGRES_AUDIT_PASSWORD" <<'SQL'
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app') THEN
@@ -17,3 +22,4 @@ END
 $$;
 
 GRANT CONNECT ON DATABASE clinical_risk TO app, audit_writer, phi_reader;
+SQL

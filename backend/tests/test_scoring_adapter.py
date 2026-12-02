@@ -44,6 +44,19 @@ def test_factory_selects_mock():
     assert isinstance(get_scoring_adapter(s), MockScoringAdapter)
 
 
+def test_hypotension_and_hypoxia_raise_risk():
+    base = low_risk_row()["features"]
+    _, base_reasons = _score_one({"features": base})
+    for feature, worse in (("systolic_bp", 80.0), ("spo2", 88.0)):
+        worse_feats = dict(base)
+        worse_feats[feature] = worse
+        worse_score, worse_reasons = _score_one({"features": worse_feats})
+        base_score, _ = _score_one({"features": base})
+        assert worse_score > base_score, f"lower {feature} must raise risk"
+        dirns = {r["feature"]: r["direction"] for r in worse_reasons}
+        assert dirns.get(feature) == "increases_risk"
+
+
 def test_factory_rejects_unknown():
     import pytest
 

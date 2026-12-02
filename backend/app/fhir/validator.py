@@ -84,7 +84,7 @@ def validate_bundle(bundle: dict[str, Any]) -> list[ValidatedResource]:
         if not isinstance(resource, dict):
             raise FhirValidationError(f"entry[{i}].resource missing or invalid")
         rtype = resource.get("resourceType")
-        if rtype not in SUPPORTED_RESOURCES:
+        if not isinstance(rtype, str) or rtype not in SUPPORTED_RESOURCES:
             raise FhirValidationError(f"entry[{i}]: unsupported resourceType '{rtype}'")
         rid = resource.get("id")
         if not isinstance(rid, str) or not rid:

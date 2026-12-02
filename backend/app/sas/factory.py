@@ -16,6 +16,8 @@ from app.sas.viya_rest import ViyaRestAdapter
 
 def get_scoring_adapter(settings: Settings) -> ScoringAdapter:
     mode = settings.scoring_adapter.lower()
+    if settings.app_env == "production" and mode == "mock":
+        raise ValueError("Mock scoring adapter is not permitted in production")
     if mode == "onnx":
         return OnnxScoringAdapter(settings)
     if mode == "viya_rest":

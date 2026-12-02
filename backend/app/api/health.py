@@ -10,5 +10,14 @@ async def health() -> dict[str, str]:
 
 @router.get("/health/ready")
 async def ready() -> dict[str, str]:
-    # Phase 1: add DB/Redis/SAS-adapter probes here.
+    from fastapi import HTTPException
+
+    from app.db.pool import get_pool
+    from app.db.redis_client import get_redis
+
+    try:
+        await get_pool().fetchval("SELECT 1")
+        await get_redis().ping()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="dependencies not ready") from exc
     return {"status": "ready"}

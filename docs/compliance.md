@@ -11,7 +11,7 @@ requires qualified review.
 | Access control (§164.312(a)) | OIDC/OAuth2, RBAC, ABAC attributes, RLS, break-glass with expiry |
 | Audit controls (§164.312(b)) | Hash-chained append-only audit log, 6-year retention default |
 | Integrity (§164.312(c)) | sha256 resource hashes, chain-hash audit, TLS 1.3 |
-| Transmission (§164.312(e)) | TLS 1.3 in transit, AES-256-GCM at rest |
+| Transmission (§164.312(e)) | TLS 1.3 at the edge/ingress; AES-256-GCM at rest; service-to-service mTLS planned (Phase 4) — compose dev network is plaintext by design |
 | Minimum necessary | Tokenization; analytics plane carries no direct identifiers |
 
 ## GDPR

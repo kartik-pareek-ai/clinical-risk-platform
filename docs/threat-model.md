@@ -21,7 +21,7 @@ component + healthcare-specific abuse cases.
 | **S** Spoofing | Stolen bearer token; forged service calls | OIDC JWKS validation (iss/aud/exp); no anonymous endpoints except `/health`; dev static token disabled in prod |
 | **T** Tampering | Audit log edit; score manipulation; FHIR injection | Append-only audit + hash chain + immutability trigger; RLS; parameterized queries only; FHIR whitelist validation |
 | **R** Repudiation | Clinician denies alert action | Audit log records actor/action/object/timestamp; break-glass grants logged with justification + expiry |
-| **I** Information disclosure | PHI in logs; cross-tenant bleed; token leakage | PHI tokenized before analytics; envelope encryption; RLS; log-scrubber middleware (Phase 1); TLS 1.3 everywhere |
+| **I** Information disclosure | PHI in logs; cross-tenant bleed; token leakage | PHI tokenized before analytics; envelope encryption; RLS; log-scrubber middleware (Phase 1); TLS 1.3 at the edge; the compose-internal `api:8000` hop is plaintext and restricted to the trusted dev network (mTLS planned for Phase 4) |
 | **D** Denial of service | Oversized bundles; SAS latency collapse | Payload cap (5 MB), entry cap (500), per-tenant rate limits, circuit breaker, Redis Streams buffer, DLQ |
 | **E** Elevation | Role abuse; re-identification without audit | RBAC (admin/clinician/auditor/viewer/breakglass); break-glass is time-boxed + fully audited; `phi_reader` DB role separate from `app` |
 

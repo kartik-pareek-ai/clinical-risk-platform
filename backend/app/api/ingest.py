@@ -30,7 +30,17 @@ async def ingest_bundle(
     principal: Principal = Depends(get_principal),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
-    body = await request.body()
+    # Stream-read with a hard byte cap — never buffer an unbounded body.
+    from app.fhir.validator import MAX_PAYLOAD_BYTES
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_PAYLOAD_BYTES:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Payload too large")
+        chunks.append(chunk)
+    body = b"".join(chunks)
     try:
         bundle = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:

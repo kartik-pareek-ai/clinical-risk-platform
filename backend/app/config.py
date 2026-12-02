@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     postgres_port: int = 5432
     postgres_db: str = "clinical_risk"
     postgres_user: str = "app"
-    postgres_password: str = ""
+    postgres_password: str = ""          # bootstrap superuser (init only)
+    postgres_app_password: str = ""      # runtime `app` role password
     database_url: str = ""
 
     redis_host: str = "localhost"
@@ -58,8 +59,9 @@ class Settings(BaseSettings):
     def dsn(self) -> str:
         if self.database_url:
             return self.database_url
+        app_password = self.postgres_app_password or self.postgres_password
         return (
-            f"postgresql://{self.postgres_user}:{self.postgres_password}"
+            f"postgresql://{self.postgres_user}:{app_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 

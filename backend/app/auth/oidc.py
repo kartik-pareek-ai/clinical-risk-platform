@@ -55,6 +55,10 @@ def _decode(credentials: HTTPAuthorizationCredentials, settings: Settings) -> di
             "attributes": {},
         }
 
+    if settings.app_env == "production" and not (
+        settings.oidc_jwks_url and settings.oidc_issuer and settings.oidc_audience
+    ):
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "OIDC not fully configured")
     if not settings.oidc_jwks_url:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "OIDC not configured")
 

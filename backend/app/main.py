@@ -8,14 +8,22 @@ from app.api import health as health_routes
 from app.api import ingest as ingest_routes
 from app.api import risk as risk_routes
 from app.config import get_settings
+from app.db.pool import close_pool, create_pool
+from app.db.redis_client import close_redis, create_redis
 
 logging.basicConfig(level=get_settings().log_level)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Phase 0: connections are lazy; pool init lands with the DB router work.
-    yield
+    settings = get_settings()
+    await create_pool(settings)
+    await create_redis(settings)
+    try:
+        yield
+    finally:
+        await close_redis()
+        await close_pool()
 
 
 app = FastAPI(
