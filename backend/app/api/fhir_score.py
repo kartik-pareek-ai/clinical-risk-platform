@@ -140,9 +140,14 @@ def _contained_identity(
     for ident in patient.get("identifier") or []:
         if isinstance(ident, dict):
             value = ident.get("value")
-            if isinstance(value, str) and value:
+            # Whitespace-only values are not identifiers — fall through
+            # to container scoping rather than merging unrelated patients.
+            if isinstance(value, str) and value.strip():
                 system = ident.get("system") or ""
-                return f"patient-id:{system}:{value}"
+                # Canonical JSON pair — no delimiter ambiguity between
+                # (system, value) tuples.
+                pair = json.dumps([system, value], separators=(",", ":"))
+                return f"patient-id:{pair}"
     container = obs.get("id")
     if not isinstance(container, str) or not container:
         container = hashlib.sha256(_canonical(obs).encode()).hexdigest()[:16]
@@ -152,12 +157,11 @@ def _contained_identity(
 def _group_identity(obs: dict[str, Any]) -> dict[str, Any]:
     """Resolve one Observation's subject to a stable patient group.
 
-    Returns ``{key, ref, contained, identity}`` where ``key`` groups
-    observations, ``ref`` is echoed as ``patient_ref`` and used as the
-    RiskAssessment subject, ``contained`` is the embedded Patient
-    resource for ``#fragment`` subjects (carried into the
-    RiskAssessment so the reference resolves), and ``identity`` is the
-    string fed to the HMAC patient-token derivation.
+    Returns ``{key, ref, identity}`` where ``key`` groups observations,
+    ``ref`` is echoed as ``patient_ref`` and used as the
+    RiskAssessment subject, and ``identity`` is the string fed to the
+    HMAC patient-token derivation. Contained resources are collected
+    separately by the caller for RiskAssessment carriage.
 
     Identity rules:
     - ``Patient/{id}``        → bare id (matches the ingest pipeline token)
@@ -174,12 +178,10 @@ def _group_identity(obs: dict[str, Any]) -> dict[str, Any]:
     if ref.startswith("#"):
         patient = _contained_patient(obs, ref)
         identity = _contained_identity(obs, patient, ref)
-        return {"key": identity, "ref": ref, "contained": patient,
-                "identity": identity}
+        return {"key": identity, "ref": ref, "identity": identity}
     if ref.startswith(("http://", "https://")):
-        return {"key": ref, "ref": ref, "contained": None, "identity": ref}
-    return {"key": ref, "ref": ref, "contained": None,
-            "identity": _patient_fhir_id(ref)}
+        return {"key": ref, "ref": ref, "identity": ref}
+    return {"key": ref, "ref": ref, "identity": _patient_fhir_id(ref)}
 
 
 def _qualitative_risk(p1: float, threshold: float) -> str:
@@ -193,7 +195,7 @@ def _qualitative_risk(p1: float, threshold: float) -> str:
 def _risk_assessment(
     *,
     patient_ref: str,
-    contained: dict[str, Any] | None,
+    contained: list[dict[str, Any]] | None,
     result: dict[str, Any],
     request_id: str,
     index: int,
@@ -240,10 +242,11 @@ def _risk_assessment(
         # requests are rejected before scoring, so this is always set.
         "subject": {"reference": patient_ref},
     }
-    if contained is not None:
+    if contained:
         # A "#fragment" subject only resolves inside its container —
-        # carry the Patient resource so the reference stays valid.
-        assessment["contained"] = [contained]
+        # carry every contained resource the Patient may reference
+        # (e.g. managingOrganization) so local refs stay valid.
+        assessment["contained"] = contained
     return assessment
 
 
@@ -303,8 +306,15 @@ async def fhir_score(
     groups: dict[str, dict[str, Any]] = {}
     for obs in observations:
         ident = _group_identity(obs)
-        group = groups.setdefault(ident["key"], {**ident, "observations": []})
+        group = groups.setdefault(
+            ident["key"], {**ident, "observations": [], "contained_map": {}}
+        )
         group["observations"].append(obs)
+        # Collect every contained resource — a contained Patient can
+        # reference siblings ("#org") that must travel with it.
+        for res in obs.get("contained") or []:
+            if isinstance(res, dict):
+                group["contained_map"][(res.get("resourceType"), res.get("id"))] = res
 
     if not scorer.available:
         raise HTTPException(
@@ -319,7 +329,11 @@ async def fhir_score(
     for index, group in enumerate(groups.values()):
         obs_list = group["observations"]
         patient_ref = group["ref"]
-        contained = group["contained"]
+        contained = (
+            list(group["contained_map"].values())
+            if patient_ref.startswith("#") and group["contained_map"]
+            else None
+        )
         features = build_feature_vector(obs_list)
         vitals = {
             sas_name: features[lower_name]

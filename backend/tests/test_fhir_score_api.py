@@ -336,6 +336,53 @@ def test_fhir_score_contained_identifier_merges(client):
     assert vitals["SYSTOLIC_BP"] == 120.0
 
 
+def test_fhir_score_whitespace_identifier_not_trusted(client):
+    """value='   ' is not an identifier — falls back to container scope."""
+    c, _ = client
+    bundle = _bundle(
+        _contained_obs("p", "Smith", "59408-5", 98.0, identifier="   "),
+        _contained_obs("p", "Jones", "8480-6", 85.0, identifier="   "),
+    )
+    resp = c.post("/api/v1/fhir/score", json=bundle)
+    assert resp.status_code == 200
+    assert len(resp.json()["assessments"]) == 2
+
+
+def test_fhir_score_identifier_delimiter_unambiguous(client):
+    """(system='urn:x:west', value='123') and (system='urn:x',
+    value='west:123') are different identifiers — never the same token."""
+    c, _ = client
+
+    def obs_with(system: str, value: str, code: str, v: float):
+        obs = _contained_obs("p", "Smith", code, v)
+        obs["contained"][0]["identifier"] = [{"system": system, "value": value}]
+        return obs
+
+    bundle = _bundle(
+        obs_with("urn:example:mrn:west", "123", "59408-5", 98.0),
+        obs_with("urn:example:mrn", "west:123", "8480-6", 120.0),
+    )
+    resp = c.post("/api/v1/fhir/score", json=bundle)
+    assert resp.status_code == 200
+    assert len(resp.json()["assessments"]) == 2
+
+
+def test_fhir_score_contained_sibling_dependency_carried(client):
+    """A contained Patient referencing '#org' must carry the Organization
+    into the RiskAssessment so the local reference resolves."""
+    c, _ = client
+    obs = _contained_obs("p", "Smith", "59408-5", 98.0, identifier="MRN-9")
+    obs["contained"][0]["managingOrganization"] = {"reference": "#org"}
+    obs["contained"].append({
+        "resourceType": "Organization", "id": "org", "name": "General Hospital",
+    })
+    resp = c.post("/api/v1/fhir/score", json=obs)
+    assert resp.status_code == 200
+    contained = resp.json()["assessments"][0]["risk_assessment"]["contained"]
+    types = {r["resourceType"] for r in contained}
+    assert types == {"Patient", "Organization"}
+
+
 def test_fhir_score_rejects_bad_resource(client):
     c, _ = client
     resp = c.post("/api/v1/fhir/score", json={"resourceType": "Patient", "id": "x"})
