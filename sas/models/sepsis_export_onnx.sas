@@ -11,7 +11,7 @@
     outputs: must include an [N,2] probability matrix (column 1 =
              P(SEPSIS_ONSET=1)); or, if the graph has exactly one
              output, that single value per request row.
-             Scalar-only outputs fail at scoring time.
+             Multiple separate scalar outputs fail at scoring time.
   Fallback priors when vitals are incomplete: 0.974 / 0.026.
   NOTE: train/publish ONLY these 4 vitals — a 6-feature export loads but
   fails at scoring time (input width mismatch).
