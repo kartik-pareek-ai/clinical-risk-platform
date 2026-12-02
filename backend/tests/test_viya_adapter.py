@@ -69,11 +69,33 @@ async def test_model_repository_listing():
 
 def test_rejects_cleartext_non_loopback_base_url():
     settings = Settings(
+        app_env="production",
         sas_viya_base_url="http://sas.internal.example.com",
         sas_viya_user_token="t",
     )
     with pytest.raises(RuntimeError, match="https://"):
         ViyaRestAdapter(settings)
+
+
+def test_rejects_cleartext_mock_host_in_production():
+    settings = Settings(
+        app_env="production",
+        sas_viya_base_url="http://viya-mock",
+        sas_viya_user_token="t",
+    )
+    with pytest.raises(RuntimeError, match="https://"):
+        ViyaRestAdapter(settings)
+
+
+@pytest.mark.asyncio
+async def test_allows_cleartext_mock_host_in_dev():
+    settings = Settings(
+        app_env="development",
+        sas_viya_base_url="http://viya-mock",
+        sas_viya_user_token="t",
+    )
+    adapter = ViyaRestAdapter(settings)
+    await adapter.aclose()
 
 
 @pytest.mark.asyncio

@@ -35,18 +35,25 @@ class ViyaRestAdapter:
         )
 
     def _validate_base_url(self) -> None:
-        """Never send the bearer token over cleartext. HTTPS is required in
-        production; http:// is allowed only for loopback hosts (local mock)."""
+        """Never send the bearer token over cleartext outside dev/test.
+        HTTPS is always required in production; http:// is permitted
+        only for loopback hosts, and only outside production for the
+        compose viya-mock service or a LAN Viya dev box."""
         parsed = urlparse(self.settings.sas_viya_base_url)
         if parsed.scheme == "https":
             return
-        if parsed.scheme == "http" and parsed.hostname in {
-            "localhost", "127.0.0.1", "::1", "viya-mock",
-        }:
+        if parsed.scheme != "http":
+            raise RuntimeError(
+                "SAS_VIYA_BASE_URL must be an http(s) URL"
+            )
+        if parsed.hostname in {"localhost", "127.0.0.1", "::1"}:
+            return
+        if not self.settings.is_production:
+            # dev/test only: compose viya-mock hostname or LAN dev Viya
             return
         raise RuntimeError(
-            "SAS_VIYA_BASE_URL must use https://; http:// is only "
-            "permitted for loopback/mock hosts"
+            "SAS_VIYA_BASE_URL must use https:// in production; "
+            "http:// is only permitted for loopback hosts"
         )
 
     def _cas_url(self, action_set: str, action: str) -> str:
