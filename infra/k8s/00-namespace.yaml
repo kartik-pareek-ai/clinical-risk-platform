@@ -19,6 +19,10 @@ spec:
       containers:
         - name: api
           image: ghcr.io/kartik-pareek-ai/clinical-risk-platform-api:latest
+          env:
+            # Never rely on the Settings default — pin the deployment mode.
+            - name: APP_ENV
+              value: "production"
           ports: [{ containerPort: 8000 }]
           envFrom:
             - secretRef: { name: clinical-risk-secrets }

@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS risk_scores (
     risk_band      text NOT NULL CHECK (risk_band IN ('low','moderate','high','critical')),
     reason_codes   jsonb NOT NULL DEFAULT '[]'::jsonb,  -- [{code, feature, weight, direction}]
     feature_hash   text NOT NULL,
+    ingest_event_id text,                     -- provenance: stream event that produced this score
     scored_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS risk_scores_patient_idx
@@ -167,12 +168,13 @@ GRANT SELECT ON phi_vault TO phi_reader;
 
 -- audit_writer may only INSERT into audit_log/audit_seals.
 REVOKE ALL ON audit_log, audit_seals FROM PUBLIC;
--- app holds SELECT+INSERT only; UPDATE/DELETE remain blocked by the
--- immutability trigger and are never granted. audit_writer retains
--- INSERT for the scheduled seal job.
-GRANT SELECT, INSERT ON audit_log, audit_seals TO app;
+-- app gets SELECT only. Inserts MUST go through audit_append(), a
+-- SECURITY DEFINER function owned by audit_writer that computes the
+-- chain hash server-side — the app role cannot forge audit rows.
+GRANT SELECT ON audit_log, audit_seals TO app;
 GRANT SELECT ON audit_log, audit_seals TO audit_writer;
 GRANT INSERT ON audit_log, audit_seals TO audit_writer;
+REVOKE INSERT ON audit_log, audit_seals FROM app;
 
 -- Immutable enforcement belt-and-suspenders: a trigger blocks UPDATE/DELETE
 -- on audit tables even for roles that somehow hold the privilege.
@@ -195,3 +197,38 @@ RETURNS TABLE(head_id bigint, head_hash text) AS $$
     SELECT id, chain_hash FROM audit_log
     WHERE tenant_id = p_tenant ORDER BY id DESC LIMIT 1;
 $$ LANGUAGE sql STABLE;
+
+-- Canonical audit append: computes payload/chain hashes server-side so
+-- callers cannot forge chain linkage. Owned by audit_writer (non-superuser)
+-- so RLS still applies; tenant context is verified explicitly.
+CREATE OR REPLACE FUNCTION audit_append(
+    p_tenant uuid, p_actor text, p_action text,
+    p_object_ref text, p_payload jsonb
+) RETURNS text AS $$
+DECLARE
+    v_payload_hash text;
+    v_prev_hash text;
+    v_recorded_at timestamptz;
+    v_ts_canon text;
+    v_chain_hash text;
+BEGIN
+    IF p_tenant IS DISTINCT FROM current_setting('app.tenant_id', true)::uuid THEN
+        RAISE EXCEPTION 'tenant context mismatch';
+    END IF;
+    v_payload_hash := encode(digest(p_payload::text, 'sha256'), 'hex');
+    SELECT chain_hash INTO v_prev_hash FROM audit_log
+        WHERE tenant_id = p_tenant ORDER BY id DESC LIMIT 1;
+    v_prev_hash := COALESCE(v_prev_hash, repeat('0', 64));
+    v_recorded_at := now();
+    v_ts_canon := to_char(v_recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '+00:00';
+    v_chain_hash := encode(digest(v_prev_hash || '|' || v_payload_hash || '|' || v_ts_canon, 'sha256'), 'hex');
+    INSERT INTO audit_log
+        (tenant_id, actor, action, object_ref, payload_hash, prev_hash, chain_hash, recorded_at)
+    VALUES (p_tenant, p_actor, p_action, p_object_ref,
+            v_payload_hash, v_prev_hash, v_chain_hash, v_recorded_at);
+    RETURN v_chain_hash;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+ALTER FUNCTION audit_append(uuid, text, text, text, jsonb) OWNER TO audit_writer;
+GRANT EXECUTE ON FUNCTION audit_append(uuid, text, text, text, jsonb) TO app;

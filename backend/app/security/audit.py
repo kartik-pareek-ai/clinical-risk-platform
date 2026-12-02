@@ -25,8 +25,13 @@ def canonical_hash(payload: dict[str, Any]) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def _ts_canonical(ts: datetime) -> str:
+    """Canonical timestamp form shared with the audit_append() SQL function."""
+    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{ts.microsecond:06d}+00:00"
+
+
 def chain_hash(prev_hash: str, payload_hash: str, recorded_at: datetime) -> str:
-    material = f"{prev_hash}|{payload_hash}|{recorded_at.isoformat()}".encode()
+    material = f"{prev_hash}|{payload_hash}|{_ts_canonical(recorded_at)}".encode()
     return hashlib.sha256(material).hexdigest()
 
 
@@ -40,28 +45,16 @@ class AuditEvent:
 
 
 async def append_audit(conn: asyncpg.Connection, event: AuditEvent) -> str:
-    """Append one event to the chain. Caller supplies a connection already
-    scoped to the tenant via `app.tenant_id` (RLS applies to SELECTs too).
-    A per-tenant advisory lock serializes appends so concurrent writers
-    cannot fork the chain.
+    """Append via the audit_append() SECURITY DEFINER function.
+
+    The app role cannot INSERT into audit_log directly — the function
+    (owned by audit_writer) computes payload/chain hashes server-side and
+    enforces tenant context, so callers cannot forge chain entries.
     """
-    await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", event.tenant_id)
-    payload_hash = canonical_hash(event.payload)
-    head = await conn.fetchrow(
-        "SELECT id, chain_hash FROM audit_log WHERE tenant_id = $1 ORDER BY id DESC LIMIT 1",
-        event.tenant_id,
-    )
-    prev_hash = head["chain_hash"] if head else GENESIS_HASH
-    recorded_at = datetime.now(timezone.utc)
-    chash = chain_hash(prev_hash, payload_hash, recorded_at)
-    await conn.execute(
-        """
-        INSERT INTO audit_log
-            (tenant_id, actor, action, object_ref, payload_hash, prev_hash, chain_hash, recorded_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-        """,
+    chash = await conn.fetchval(
+        "SELECT audit_append($1,$2,$3,$4,$5::jsonb)",
         event.tenant_id, event.actor, event.action, event.object_ref,
-        payload_hash, prev_hash, chash, recorded_at,
+        json.dumps(event.payload),
     )
     return chash
 

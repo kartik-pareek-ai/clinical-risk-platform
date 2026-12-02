@@ -30,22 +30,23 @@ async def _score_batch(settings, adapter, batch: list[tuple[str, dict[str, Any]]
     rows = [{"patient_token": t, "features": ev.get("features", {})} for t, ev in batch]
     results = await adapter.score_batch(rows)
     return [
-        (t, res, ev.get("features", {})) for (t, ev), res in zip(batch, results)
+        (t, res, ev) for (t, ev), res in zip(batch, results)
     ]
 
 
 async def _persist_scores(conn, tenant_id: str, scored) -> None:
-    for token, res, features in scored:
+    for token, res, ev in scored:
+        features = ev.get("features", {})
         await conn.execute(
             """
             INSERT INTO risk_scores
                 (tenant_id, patient_token, model_id, model_version, champion_flag,
-                 score, risk_band, reason_codes, feature_hash)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                 score, risk_band, reason_codes, feature_hash, ingest_event_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
             """,
             tenant_id, token, res.model_id, res.model_version, res.champion_flag,
             res.score, res.risk_band, json.dumps(res.reason_codes),
-            feature_hash(features),
+            feature_hash(features), ev.get("event_id"),
         )
 
 
@@ -97,10 +98,13 @@ async def run_forever() -> None:
                         try:
                             event = json.loads(fields.get("event", "{}"))
                             event_features = event.get("features") or {}
+                            event_id = event.get("event_id", mid)
                             for tok in event.get("patient_tokens", []):
                                 feats = event_features.get(tok, {})
                                 if feats:
-                                    batch.append((tok, {"features": feats}))
+                                    batch.append(
+                                        (tok, {"features": feats, "event_id": event_id})
+                                    )
                         except (json.JSONDecodeError, KeyError) as exc:
                             await _dlq(tenant_id, mid, str(fields), str(exc))
                             await r.xack(stream, GROUP, mid)
