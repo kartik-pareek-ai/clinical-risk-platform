@@ -15,6 +15,7 @@ from typing import Any
 from app.config import get_settings
 from app.db.pool import create_pool, close_pool, tenant_conn
 from app.db.redis_client import create_redis, close_redis, get_redis
+from app.sas.base import feature_hash
 from app.sas.factory import get_scoring_adapter
 from app.services.ingest import dlq_name, stream_name
 from app.security import audit as audit_mod
@@ -25,37 +26,16 @@ MAX_ATTEMPTS = 3
 GROUP = "scoring-workers"
 
 
-async def _load_features(conn, tenant_id: str, patient_tokens: list[str]) -> dict[str, dict[str, float]]:
-    """Latest Observation features per patient token."""
-    if not patient_tokens:
-        return {}
-    rows = await conn.fetch(
-        """
-        SELECT DISTINCT ON (patient_token)
-               patient_token, resource_hash, received_at
-        FROM fhir_resources
-        WHERE tenant_id = $1 AND patient_token = ANY($2::text[])
-          AND resource_type = 'Observation'
-        ORDER BY patient_token, received_at DESC
-        """,
-        tenant_id, patient_tokens,
-    )
-    out: dict[str, dict[str, float]] = {}
-    for row in rows:
-        # Phase 1: hydrate Observation JSON from a content column; for now
-        # seed the feature vector from stored hash placeholder.
-        out[row["patient_token"]] = {}
-    return out
-
-
 async def _score_batch(settings, adapter, batch: list[tuple[str, dict[str, Any]]]):
     rows = [{"patient_token": t, "features": ev.get("features", {})} for t, ev in batch]
     results = await adapter.score_batch(rows)
-    return list(zip([t for t, _ in batch], results))
+    return [
+        (t, res, ev.get("features", {})) for (t, ev), res in zip(batch, results)
+    ]
 
 
 async def _persist_scores(conn, tenant_id: str, scored) -> None:
-    for token, res in scored:
+    for token, res, features in scored:
         await conn.execute(
             """
             INSERT INTO risk_scores
@@ -64,7 +44,8 @@ async def _persist_scores(conn, tenant_id: str, scored) -> None:
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
             """,
             tenant_id, token, res.model_id, res.model_version, res.champion_flag,
-            res.score, res.risk_band, json.dumps(res.reason_codes), "na",
+            res.score, res.risk_band, json.dumps(res.reason_codes),
+            feature_hash(features),
         )
 
 
@@ -110,14 +91,15 @@ async def run_forever() -> None:
 
                 batch: list[tuple[str, dict[str, Any]]] = []
                 ids: list[str] = []
+                features_by_token: dict[str, dict[str, float]] = {}
                 for _s, entries in msgs:
                     for mid, fields in entries:
                         ids.append(mid)
                         try:
                             event = json.loads(fields.get("event", "{}"))
-                            tokens = event.get("patient_tokens", [])
-                            for tok in tokens:
-                                batch.append((tok, {"features": {}}))
+                            features_by_token.update(event.get("features") or {})
+                            for tok in event.get("patient_tokens", []):
+                                batch.append((tok, {"features": features_by_token.get(tok, {})}))
                         except (json.JSONDecodeError, KeyError) as exc:
                             await _dlq(tenant_id, mid, str(fields), str(exc))
                             await r.xack(stream, GROUP, mid)

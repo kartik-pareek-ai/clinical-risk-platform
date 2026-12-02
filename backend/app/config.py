@@ -48,12 +48,20 @@ class Settings(BaseSettings):
 
     kms_provider: str = "local"  # local | aws | azure
     local_kek: str = ""
+    phi_token_secret: str = ""   # HMAC secret for patient tokens — REQUIRED in prod
     aws_kms_key_id: str = ""
     aws_region: str = ""
     azure_key_vault_url: str = ""
+    azure_kek_key_name: str = "phi-dek"
 
     audit_seal_interval_hours: int = 24
     data_retention_days: int = 2190
+
+    @property
+    def is_production(self) -> bool:
+        # Anything not explicitly dev/test is treated as production so a
+        # misspelled APP_ENV cannot silently enable dev-only controls.
+        return self.app_env.lower() not in {"development", "dev", "test", "local"}
 
     @property
     def dsn(self) -> str:

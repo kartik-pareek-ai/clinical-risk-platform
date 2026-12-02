@@ -45,19 +45,62 @@ def _unwrap(kek: bytes, wrapped: bytes) -> bytes:
     return AESGCM(kek).decrypt(wrapped[:12], wrapped[12:], None)
 
 
+class AwsKms:
+    """AWS KMS provider — GenerateDataKey/Decrypt envelope wrapping."""
+
+    def __init__(self, key_id: str, region: str):
+        import boto3  # imported lazily; boto3 is a prod dependency
+
+        self._client = boto3.client("kms", region_name=region)
+        self._key_id = key_id
+
+    def generate_data_key(self) -> tuple[bytes, bytes]:
+        resp = self._client.generate_data_key(KeyId=self._key_id, KeySpec="AES_256")
+        return resp["Plaintext"], resp["CiphertextBlob"]
+
+    def decrypt_data_key(self, wrapped: bytes) -> bytes:
+        return self._client.decrypt(CiphertextBlob=wrapped)["Plaintext"]
+
+
+class AzureKeyVaultKms:
+    """Azure Key Vault provider — RSA-OAEP-256 wrap/unwrap of AES-256 DEKs."""
+
+    def __init__(self, vault_url: str, key_name: str):
+        from azure.identity import DefaultAzureCredential
+        from azure.keyvault.keys.crypto import CryptographyClient, KeyWrapAlgorithm
+
+        cred = DefaultAzureCredential()
+        self._wrap_algo = KeyWrapAlgorithm.rsa_oaep_256
+        self._client = CryptographyClient(
+            f"{vault_url.rstrip('/')}/keys/{key_name}", credential=cred
+        )
+
+    def generate_data_key(self) -> tuple[bytes, bytes]:
+        dek = AESGCM.generate_key(bit_length=256)
+        wrapped = self._client.wrap_key(self._wrap_algo, dek).encrypted_key
+        return dek, wrapped
+
+    def decrypt_data_key(self, wrapped: bytes) -> bytes:
+        return self._client.unwrap_key(self._wrap_algo, wrapped).key
+
+
 def _load_local_kek(settings: Settings) -> bytes:
     raw = settings.local_kek or "dev-only-32-byte-master-key-change-me!!"
     key = raw.encode()[:32].ljust(32, b"0")
-    if settings.app_env == "production":
-        raise RuntimeError("LOCAL KMS provider is not permitted in production")
+    if settings.is_production:
+        raise RuntimeError("LOCAL KMS provider is not permitted outside development")
     return key
 
 
 def get_kms(settings: Settings) -> KmsProvider:
     if settings.kms_provider == "aws":
-        raise NotImplementedError("AWS KMS provider lands in Phase 1 (boto3)")
+        if not (settings.aws_kms_key_id and settings.aws_region):
+            raise RuntimeError("AWS_KMS_KEY_ID and AWS_REGION are required")
+        return AwsKms(settings.aws_kms_key_id, settings.aws_region)
     if settings.kms_provider == "azure":
-        raise NotImplementedError("Azure Key Vault provider lands in Phase 1")
+        if not settings.azure_key_vault_url:
+            raise RuntimeError("AZURE_KEY_VAULT_URL is required")
+        return AzureKeyVaultKms(settings.azure_key_vault_url, settings.azure_kek_key_name)
     return LocalKms(master_key=_load_local_kek(settings))
 
 

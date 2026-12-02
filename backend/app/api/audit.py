@@ -13,6 +13,16 @@ from app.security.audit import verify_chain
 router = APIRouter()
 
 
+@router.get("/audit/verify")
+async def audit_verify(
+    principal: Principal = Depends(require_role("auditor", "admin")),
+) -> dict[str, Any]:
+    """Recompute the tenant's audit hash chain (tamper-evidence check)."""
+    async with tenant_conn(principal.tenant_id) as conn:
+        valid, checked = await verify_chain(conn, principal.tenant_id)
+    return {"chain_valid": valid, "rows_checked": checked}
+
+
 @router.get("/audit/{object_ref:path}")
 async def audit_trail(
     object_ref: str,
@@ -31,13 +41,3 @@ async def audit_trail(
             principal.tenant_id, object_ref, limit,
         )
     return {"events": [dict(r) for r in rows], "count": len(rows)}
-
-
-@router.get("/audit/verify")
-async def audit_verify(
-    principal: Principal = Depends(require_role("auditor", "admin")),
-) -> dict[str, Any]:
-    """Recompute the tenant's audit hash chain (tamper-evidence check)."""
-    async with tenant_conn(principal.tenant_id) as conn:
-        valid, checked = await verify_chain(conn, principal.tenant_id)
-    return {"chain_valid": valid, "rows_checked": checked}

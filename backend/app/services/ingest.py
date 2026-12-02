@@ -43,6 +43,9 @@ async def persist_bundle(
         token = patient_map.get(res.patient_ref or "")
         if res.resource_type == "Patient" and res.patient_ref:
             token = patient_map.get(res.patient_ref, token)
+        # Patient rows store the token as fhir_id — never the raw FHIR id —
+        # so analytics rows cannot be linked back to the identity.
+        stored_fhir_id = token if (res.resource_type == "Patient" and token) else res.fhir_id
         result = await conn.execute(
             """
             INSERT INTO fhir_resources
@@ -54,8 +57,8 @@ async def persist_bundle(
             tenant_id,
             token or "unlinked",
             res.resource_type,
-            res.fhir_id,
-            res.version_id,
+            stored_fhir_id,
+            res.version_id or "",
             res.resource_hash,
         )
         if result.endswith("1"):

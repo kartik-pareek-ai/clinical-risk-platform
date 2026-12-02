@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from app.auth.oidc import Principal, get_principal
+from app.auth.oidc import Principal, require_role
 from app.config import Settings, get_settings
 from app.db.pool import tenant_conn
 from app.fhir.validator import FhirValidationError, validate_bundle
@@ -27,7 +27,7 @@ router = APIRouter()
 @router.post("/fhir/ingest", status_code=status.HTTP_202_ACCEPTED)
 async def ingest_bundle(
     request: Request,
-    principal: Principal = Depends(get_principal),
+    principal: Principal = Depends(require_role("clinician", "admin", "integration")),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     # Stream-read with a hard byte cap — never buffer an unbounded body.
@@ -52,7 +52,11 @@ async def ingest_bundle(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
     # Build patient token map: FHIR Patient.id → tenant-scoped token.
-    secret = settings.local_kek or settings.postgres_password or "dev-token-secret"
+    secret = settings.phi_token_secret
+    if settings.is_production and not secret:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "PHI_TOKEN_SECRET not configured")
+    if not secret:
+        secret = settings.local_kek or "dev-token-secret"
     patient_map: dict[str, str] = {}
     kms = kms_mod.get_kms(settings)
 
@@ -61,6 +65,20 @@ async def ingest_bundle(
             patient_map[res.patient_ref] = tokenizer.patient_token(
                 principal.tenant_id, res.patient_ref, secret
             )
+
+    # De-identified feature vectors per patient token, computed at ingest
+    # while raw Observation JSON is still in memory (it is never persisted).
+    from app.fhir.features import build_feature_vector
+
+    obs_by_patient: dict[str, list[dict[str, Any]]] = {}
+    for res in resources:
+        if res.resource_type == "Observation" and res.patient_ref:
+            tok = patient_map.get(res.patient_ref)
+            if tok:
+                obs_by_patient.setdefault(tok, []).append(res.raw)
+    features_map = {
+        tok: build_feature_vector(obs) for tok, obs in obs_by_patient.items()
+    }
 
     event_id = uuid.uuid4().hex
     async with tenant_conn(principal.tenant_id) as conn:
@@ -85,6 +103,7 @@ async def ingest_bundle(
         {
             "event_id": event_id,
             "patient_tokens": sorted(set(patient_map.values())),
+            "features": features_map,
             "resource_types": sorted({r.resource_type for r in resources}),
         },
     )

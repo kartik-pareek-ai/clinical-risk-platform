@@ -47,7 +47,7 @@ def _decode(credentials: HTTPAuthorizationCredentials, settings: Settings) -> di
     token = credentials.credentials
 
     # Dev-only escape hatch; refused outright in production.
-    if settings.app_env != "production" and settings.dev_static_token and token == settings.dev_static_token:
+    if not settings.is_production and settings.dev_static_token and token == settings.dev_static_token:
         return {
             "sub": "dev-service",
             "tenant_id": "00000000-0000-0000-0000-000000000001",
@@ -55,7 +55,7 @@ def _decode(credentials: HTTPAuthorizationCredentials, settings: Settings) -> di
             "attributes": {},
         }
 
-    if settings.app_env == "production" and not (
+    if settings.is_production and not (
         settings.oidc_jwks_url and settings.oidc_issuer and settings.oidc_audience
     ):
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "OIDC not fully configured")

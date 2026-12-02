@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS users (
     oidc_sub     text NOT NULL,
     email        text NOT NULL,
     role         text NOT NULL DEFAULT 'viewer'
-                 CHECK (role IN ('admin','clinician','auditor','viewer','breakglass')),
+                 CHECK (role IN ('admin','clinician','auditor','viewer','breakglass','integration')),
     attributes   jsonb NOT NULL DEFAULT '{}'::jsonb,
     mfa_verified boolean NOT NULL DEFAULT false,
     created_at   timestamptz NOT NULL DEFAULT now(),
@@ -166,7 +166,11 @@ GRANT SELECT ON audit_log, audit_seals TO app;
 GRANT SELECT ON phi_vault TO phi_reader;
 
 -- audit_writer may only INSERT into audit_log/audit_seals.
-REVOKE ALL ON audit_log, audit_seals FROM app;
+REVOKE ALL ON audit_log, audit_seals FROM PUBLIC;
+-- app holds SELECT+INSERT only; UPDATE/DELETE remain blocked by the
+-- immutability trigger and are never granted. audit_writer retains
+-- INSERT for the scheduled seal job.
+GRANT SELECT, INSERT ON audit_log, audit_seals TO app;
 GRANT SELECT ON audit_log, audit_seals TO audit_writer;
 GRANT INSERT ON audit_log, audit_seals TO audit_writer;
 

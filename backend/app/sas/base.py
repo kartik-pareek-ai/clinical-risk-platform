@@ -13,6 +13,7 @@ Three tiers per the approved architecture:
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -36,6 +37,11 @@ class ScoringAdapter(Protocol):
     ) -> list[ScoreResult]: ...
 
     async def health(self) -> bool: ...
+
+
+def feature_hash(features: dict[str, Any]) -> str:
+    canonical = repr(sorted((features or {}).items()))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:32]
 
 
 def risk_band(score: float) -> str:

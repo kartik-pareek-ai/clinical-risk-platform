@@ -7,7 +7,6 @@ without any SAS infrastructure.
 
 from __future__ import annotations
 
-import hashlib
 import time
 from typing import Any
 
@@ -80,8 +79,3 @@ class MockScoringAdapter:
 
     async def health(self) -> bool:
         return True
-
-
-def feature_hash(row: dict[str, Any]) -> str:
-    canonical = repr(sorted((row.get("features") or {}).items()))
-    return hashlib.sha256(canonical.encode()).hexdigest()[:32]
