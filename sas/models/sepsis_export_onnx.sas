@@ -5,10 +5,12 @@
   Produces an ONNX artifact + a JSON sidecar listing input feature
   names/order — the Tier-A scorer requires this exact contract
   (dmcas_scoreinputs.json, confirmed from the Model Manager export):
-    inputs : ["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]
-             (float32, batch dim — exactly 4 features, order matters)
-    outputs: P_SEPSIS_ONSET0, P_SEPSIS_ONSET1, EM_EVENTPROBABILITY,
-             EM_PROBABILITY, I_SEPSIS_ONSET, EM_CLASSIFICATION
+    inputs : ONE float32 tensor of shape [N,4], columns in order
+             ["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]
+             (exactly 4 features — separate scalar inputs will fail)
+    outputs: ONE tensor — a [N,2] probability matrix (column 1 =
+             P(SEPSIS_ONSET=1)), or a single value per request row.
+             Separate scalar outputs will fail.
   Fallback priors when vitals are incomplete: 0.974 / 0.026.
   NOTE: train/publish ONLY these 4 vitals — a 6-feature export will not
   load into TierAScorer (input width mismatch).

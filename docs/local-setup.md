@@ -109,9 +109,14 @@ Without the artifact the API still starts — `/health` reports
 `scoring.tier_a: "unavailable"` and `/api/v1/score` returns 503 rather
 than scoring on missing data.
 
-To use a SAS-exported artifact instead, the ONNX **must expose exactly
-the 4-float32 input contract** `["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]`
-(dmcas_scoreinputs.json) — a 6-feature export will not load. Drop the
+To use a SAS-exported artifact instead, the ONNX graph must have **exactly
+one input**: a float32 tensor of shape `[N, 4]` with columns in the order
+`["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]` (dmcas_scoreinputs.json).
+Four separate scalar inputs fail at scoring time — the scorer feeds only
+the first graph input. The graph must have **exactly one output**: a
+`[N, 2]` probability matrix where column 1 is P(SEPSIS_ONSET=1), or a
+single output holding one value for the request row. Six separate scalar
+outputs fail at scoring time. A 6-feature export will not load. Drop the
 Viya `.onnx` at `models/sepsis_tier_a.onnx` before building.
 
 ## Switching scoring adapters
