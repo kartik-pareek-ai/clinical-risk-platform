@@ -206,6 +206,9 @@ def test_fhir_score_absolute_patient_refs_stay_distinct(client):
         "https://fhir.example.org/r4/Patient/a",
         "https://other.example.org/fhir/Patient/a",
     }
+    # Same Patient id on different bases must yield different tokens.
+    tokens = {a["patient_token"] for a in assessments}
+    assert len(tokens) == 2
 
 
 def test_fhir_score_rejects_subjectless_observation(client):
@@ -235,6 +238,77 @@ def test_fhir_score_degf_temperature_converted(client):
     assert resp.status_code == 200
     vitals = resp.json()["assessments"][0]["input_vitals"]
     assert vitals["TEMPERATURE"] == pytest.approx(37.0, abs=0.01)
+
+
+def _contained_obs(patient_id: str, name: str, code: str, value: float) -> dict[str, Any]:
+    obs = _obs(code, value)
+    obs["id"] = f"obs-{code}"
+    obs["subject"]["reference"] = "#p"
+    obs["contained"] = [{
+        "resourceType": "Patient",
+        "id": patient_id,
+        "name": [{"family": name}],
+    }]
+    return obs
+
+
+def test_fhir_score_contained_patient_resolves(client):
+    """A '#p' subject resolves to the contained Patient, which is carried
+    into the RiskAssessment so the reference stays valid."""
+    c, _ = client
+    resp = c.post("/api/v1/fhir/score", json=_contained_obs("p", "Smith", "59408-5", 98.0))
+    assert resp.status_code == 200
+    a = resp.json()["assessments"][0]
+    assert a["patient_ref"] == "#p"
+    assert a["patient_token"].startswith("pt-")
+    ra = a["risk_assessment"]
+    assert ra["subject"] == {"reference": "#p"}
+    assert ra["contained"][0]["resourceType"] == "Patient"
+    assert ra["contained"][0]["id"] == "p"
+
+
+def test_fhir_score_dangling_contained_ref_rejected(client):
+    c, _ = client
+    obs = _obs("59408-5", 98.0)
+    obs["subject"]["reference"] = "#ghost"
+    resp = c.post("/api/v1/fhir/score", json=obs)
+    assert resp.status_code == 422
+
+
+def test_fhir_score_same_fragment_different_patients_stay_distinct(client):
+    """Two Observations each containing a DIFFERENT Patient with id 'p'
+    must not merge — FHIR contained refs are scoped to their container."""
+    c, _ = client
+    bundle = _bundle(
+        _contained_obs("p", "Smith", "59408-5", 98.0),
+        _contained_obs("p", "Jones", "8480-6", 85.0),
+    )
+    resp = c.post("/api/v1/fhir/score", json=bundle)
+    assert resp.status_code == 200
+    assessments = resp.json()["assessments"]
+    assert len(assessments) == 2
+    names = {
+        a["risk_assessment"]["contained"][0]["name"][0]["family"]
+        for a in assessments
+    }
+    assert names == {"Smith", "Jones"}
+
+
+def test_fhir_score_identical_contained_patient_groups(client):
+    """Identical contained Patient resources across Observations are the
+    same patient and their vitals merge into one assessment."""
+    c, _ = client
+    bundle = _bundle(
+        _contained_obs("p", "Smith", "59408-5", 98.0),
+        _contained_obs("p", "Smith", "8480-6", 120.0),
+    )
+    resp = c.post("/api/v1/fhir/score", json=bundle)
+    assert resp.status_code == 200
+    assessments = resp.json()["assessments"]
+    assert len(assessments) == 1
+    vitals = assessments[0]["input_vitals"]
+    assert vitals["SPO2"] == 98.0
+    assert vitals["SYSTOLIC_BP"] == 120.0
 
 
 def test_fhir_score_rejects_bad_resource(client):

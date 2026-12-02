@@ -24,8 +24,11 @@ export function AuditFeed() {
 
   useEffect(() => {
     let active = true
+    let inFlight = false
     const qs = alertsOnly ? '?limit=50&alert_only=true' : '?limit=50'
     const fetchFeed = () => {
+      if (inFlight) return
+      inFlight = true
       apiGet<AuditFeedResponse>(`/api/v1/audit/scores${qs}`)
         .then((d) => {
           if (!active) return
@@ -34,6 +37,9 @@ export function AuditFeed() {
         })
         .catch((e) => {
           if (active) setError(e instanceof Error ? e.message : 'Request failed')
+        })
+        .finally(() => {
+          inFlight = false
         })
     }
     fetchFeed()

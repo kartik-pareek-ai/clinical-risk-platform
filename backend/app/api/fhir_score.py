@@ -12,6 +12,7 @@ an immediate, standards-shaped clinical response.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import uuid
@@ -93,16 +94,68 @@ def _extract_observations(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _patient_fhir_id(ref: str) -> str:
-    """Extract the patient identifier from a relative, absolute, or
-    contained FHIR reference."""
-    if ref.startswith("#"):
-        return ref[1:]
+    """Extract the patient identifier from a relative or absolute
+    FHIR reference (contained ``#id`` refs are handled separately)."""
     tail = ref.rsplit("/Patient/", 1)
     if len(tail) == 2:
         return tail[1]
     if ref.startswith("Patient/"):
         return ref.split("/", 1)[1]
     return ref
+
+
+def _contained_patient(obs: dict[str, Any], ref: str) -> dict[str, Any]:
+    """Resolve a ``#fragment`` subject to the Patient resource contained
+    inside this Observation. Raises 422 when the fragment is dangling."""
+    frag_id = ref[1:]
+    for res in obs.get("contained") or []:
+        if (
+            isinstance(res, dict)
+            and res.get("resourceType") == "Patient"
+            and res.get("id") == frag_id
+        ):
+            return res
+    raise HTTPException(
+        status.HTTP_422_UNPROCESSABLE_ENTITY,
+        f"Contained patient reference {ref!r} not found in Observation",
+    )
+
+
+def _canonical(resource: dict[str, Any]) -> str:
+    return json.dumps(resource, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _group_identity(obs: dict[str, Any]) -> dict[str, Any]:
+    """Resolve one Observation's subject to a stable patient group.
+
+    Returns ``{key, ref, contained, identity}`` where ``key`` groups
+    observations, ``ref`` is echoed as ``patient_ref`` and used as the
+    RiskAssessment subject, ``contained`` is the embedded Patient
+    resource for ``#fragment`` subjects (carried into the
+    RiskAssessment so the reference resolves), and ``identity`` is the
+    string fed to the HMAC patient-token derivation.
+
+    Identity rules:
+    - ``Patient/{id}``        → bare id (matches the ingest pipeline token)
+    - absolute ``…/Patient/x`` → the FULL URL, so the same id on
+      different FHIR bases yields different tokens
+    - ``#frag``               → sha256 of the contained Patient resource,
+      so two Observations containing different Patients that happen to
+      share a fragment id stay distinct, while identical contained
+      Patients still group together
+    """
+    ref = _subject_ref(obs)
+    assert ref is not None  # subjectless rejected by caller
+    if ref.startswith("#"):
+        patient = _contained_patient(obs, ref)
+        digest = hashlib.sha256(_canonical(patient).encode()).hexdigest()
+        identity = f"contained:{digest}"
+        return {"key": identity, "ref": ref, "contained": patient,
+                "identity": identity}
+    if ref.startswith(("http://", "https://")):
+        return {"key": ref, "ref": ref, "contained": None, "identity": ref}
+    return {"key": ref, "ref": ref, "contained": None,
+            "identity": _patient_fhir_id(ref)}
 
 
 def _qualitative_risk(p1: float, threshold: float) -> str:
@@ -116,6 +169,7 @@ def _qualitative_risk(p1: float, threshold: float) -> str:
 def _risk_assessment(
     *,
     patient_ref: str,
+    contained: dict[str, Any] | None,
     result: dict[str, Any],
     request_id: str,
     index: int,
@@ -162,6 +216,10 @@ def _risk_assessment(
         # requests are rejected before scoring, so this is always set.
         "subject": {"reference": patient_ref},
     }
+    if contained is not None:
+        # A "#fragment" subject only resolves inside its container —
+        # carry the Patient resource so the reference stays valid.
+        assessment["contained"] = [contained]
     return assessment
 
 
@@ -214,13 +272,15 @@ async def fhir_score(
             f"{subjectless} Observation(s) lack a Patient subject reference",
         )
 
-    # Group Observations by referenced patient; absolute references keep
-    # their full URL so patients on different FHIR bases stay distinct.
-    by_patient: dict[str, list[dict[str, Any]]] = {}
+    # Group Observations by resolved patient identity. Contained
+    # ("#fragment") subjects are keyed by their Patient resource content
+    # and scoped to it — equal fragments in different Observations are
+    # different patients unless the embedded Patient is identical.
+    groups: dict[str, dict[str, Any]] = {}
     for obs in observations:
-        ref = _subject_ref(obs)
-        assert ref is not None  # subjectless rejected above
-        by_patient.setdefault(ref, []).append(obs)
+        ident = _group_identity(obs)
+        group = groups.setdefault(ident["key"], {**ident, "observations": []})
+        group["observations"].append(obs)
 
     if not scorer.available:
         raise HTTPException(
@@ -232,16 +292,18 @@ async def fhir_score(
     threshold = getattr(scorer, "alert_threshold", 0.5)
     assessments: list[dict[str, Any]] = []
 
-    for index, (patient_ref, obs_list) in enumerate(by_patient.items()):
+    for index, group in enumerate(groups.values()):
+        obs_list = group["observations"]
+        patient_ref = group["ref"]
+        contained = group["contained"]
         features = build_feature_vector(obs_list)
         vitals = {
             sas_name: features[lower_name]
             for lower_name, sas_name in _SAS_VITAL_MAP.items()
             if lower_name in features
         }
-        fhir_id = _patient_fhir_id(patient_ref)
         patient_token = tokenizer.patient_token(
-            principal.tenant_id, fhir_id, secret
+            principal.tenant_id, group["identity"], secret
         )
 
         result = await asyncio.to_thread(scorer.score, vitals)
@@ -269,6 +331,7 @@ async def fhir_score(
             "score": result,
             "risk_assessment": _risk_assessment(
                 patient_ref=patient_ref,
+                contained=contained,
                 result=result,
                 request_id=request_id,
                 index=index,
