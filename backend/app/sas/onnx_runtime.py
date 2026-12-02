@@ -47,29 +47,77 @@ class OnnxScoringAdapter:
         import numpy as np
 
         input_name = session.get_inputs()[0].name
-        feats = np.array(
-            [[float((r.get("features") or {}).get(k, 0.0) or 0.0) for k in _FEATURE_ORDER] for r in rows],
-            dtype=np.float32,
-        )
-        outputs = session.run(None, {input_name: feats})
-        scores = outputs[0].reshape(-1).tolist()
-        return [
-            ScoreResult(
-                model_id=self.model_id,
-                model_version=self.model_version,
-                score=float(s),
-                risk_band=risk_band(float(s)),
-                reason_codes=[],  # Tier A reason codes come from the
-                # SHAP/attribution sidecar — populated in Phase 2.
+
+        # Rows missing any required vital get the SAS export's fallback
+        # priors instead of being scored on zero-filled garbage.
+        import math
+
+        def _complete(feats: dict[str, Any]) -> bool:
+            for k in _FEATURE_ORDER:
+                v = feats.get(k)
+                if v is None:
+                    return False
+                try:
+                    if not math.isfinite(float(v)):
+                        return False
+                except (TypeError, ValueError):
+                    return False
+            return True
+
+        results: list[ScoreResult | None] = []
+        valid_idx: list[int] = []
+        for i, r in enumerate(rows):
+            feats = r.get("features") or {}
+            if _complete(feats):
+                valid_idx.append(i)
+                results.append(None)
+            else:
+                results.append(ScoreResult(
+                    model_id=self.model_id,
+                    model_version=self.model_version,
+                    score=_P1_FALLBACK,
+                    risk_band=risk_band(_P1_FALLBACK),
+                    reason_codes=[{
+                        "code": "fallback_missing_vitals",
+                        "detail": "incomplete feature vector; SAS fallback priors applied",
+                    }],
+                ))
+
+        if valid_idx:
+            feats = np.array(
+                [[float((rows[i].get("features") or {})[k]) for k in _FEATURE_ORDER]
+                 for i in valid_idx],
+                dtype=np.float32,
             )
-            for s in scores
-        ]
+            outputs = session.run(None, {input_name: feats})
+            scores = None
+            for out in outputs:
+                arr = np.asarray(out)
+                if arr.ndim == 2 and arr.shape[1] == 2:
+                    scores = arr[:, 1].reshape(-1).tolist()
+                    break
+            if scores is None:
+                scores = outputs[0].reshape(-1).tolist()
+            for i, s in zip(valid_idx, scores):
+                results[i] = ScoreResult(
+                    model_id=self.model_id,
+                    model_version=self.model_version,
+                    score=float(s),
+                    risk_band=risk_band(float(s)),
+                    reason_codes=[],  # Tier A reason codes come from the
+                    # SHAP/attribution sidecar — populated in Phase 2.
+                )
+        return [r for r in results if r is not None]
 
     async def health(self) -> bool:
         return self.available
 
 
-_FEATURE_ORDER = [
-    "heart_rate", "respiratory_rate", "systolic_bp",
-    "temperature", "spo2", "wbc",
-]
+# Matches the SAS Model Manager export contract (dmcas_scoreinputs.json):
+# ["SPO2", "SYSTOLIC_BP", "TEMPERATURE", "WBC"] mapped to the lowercase
+# keys produced by app.fhir.features. Order is significant.
+_FEATURE_ORDER = ["spo2", "systolic_bp", "temperature", "wbc"]
+
+# Class-prior fallbacks from the SAS export when vitals are incomplete.
+_P0_FALLBACK = 0.974
+_P1_FALLBACK = 0.026
