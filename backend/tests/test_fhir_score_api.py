@@ -399,6 +399,25 @@ def test_fhir_score_unreferenced_contained_excluded(client):
     assert [r["resourceType"] for r in contained] == ["Patient"]
 
 
+def test_fhir_score_canonical_reference_dependency_carried(client):
+    """A Patient extension using valueCanonical='#plan' keeps the
+    contained 'plan' resource in the RiskAssessment."""
+    c, _ = client
+    obs = _contained_obs("p", "Smith", "59408-5", 98.0, identifier="MRN-8")
+    obs["contained"][0]["extension"] = [{
+        "url": "http://example.org/careplan",
+        "valueCanonical": "#plan",
+    }]
+    obs["contained"].append({
+        "resourceType": "CarePlan", "id": "plan", "status": "active",
+    })
+    resp = c.post("/api/v1/fhir/score", json=obs)
+    assert resp.status_code == 200
+    contained = resp.json()["assessments"][0]["risk_assessment"]["contained"]
+    types = {r["resourceType"] for r in contained}
+    assert types == {"Patient", "CarePlan"}
+
+
 def test_fhir_score_rejects_bad_resource(client):
     c, _ = client
     resp = c.post("/api/v1/fhir/score", json={"resourceType": "Patient", "id": "x"})

@@ -125,12 +125,17 @@ def _canonical(resource: dict[str, Any]) -> str:
     return json.dumps(resource, sort_keys=True, separators=(",", ":"), default=str)
 
 
+_LOCAL_REF_KEYS = {"reference", "canonical", "valueCanonical"}
+
+
 def _local_refs(node: Any) -> list[str]:
-    """Collect ``#fragment`` reference values anywhere inside a resource."""
+    """Collect ``#fragment`` local references (Reference.reference and
+    canonical forms like ``canonical`` / ``valueCanonical``) anywhere
+    inside a resource."""
     refs: list[str] = []
     if isinstance(node, dict):
         for key, value in node.items():
-            if key == "reference" and isinstance(value, str) and value.startswith("#"):
+            if key in _LOCAL_REF_KEYS and isinstance(value, str) and value.startswith("#"):
                 refs.append(value)
             else:
                 refs.extend(_local_refs(value))
