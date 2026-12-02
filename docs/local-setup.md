@@ -113,11 +113,12 @@ To use a SAS-exported artifact instead, the ONNX graph must have **exactly
 one input**: a float32 tensor of shape `[N, 4]` with columns in the order
 `["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]` (dmcas_scoreinputs.json).
 Four separate scalar inputs fail at scoring time — the scorer feeds only
-the first graph input. The graph must have **exactly one output**: a
-`[N, 2]` probability matrix where column 1 is P(SEPSIS_ONSET=1), or a
-single output holding one value for the request row. Six separate scalar
-outputs fail at scoring time. A 6-feature export will not load. Drop the
-Viya `.onnx` at `models/sepsis_tier_a.onnx` before building.
+the first graph input. The outputs must include a `[N, 2]` probability
+matrix where column 1 is P(SEPSIS_ONSET=1); alternatively, if the graph
+has exactly one output, that output may hold a single value per request
+row. A graph whose outputs are only separate scalars fails at scoring
+time. A 6-feature export is incompatible with scoring. Drop the Viya
+`.onnx` at `models/sepsis_tier_a.onnx` before building.
 
 ## Switching scoring adapters
 

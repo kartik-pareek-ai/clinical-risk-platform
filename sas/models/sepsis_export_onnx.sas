@@ -8,12 +8,13 @@
     inputs : ONE float32 tensor of shape [N,4], columns in order
              ["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]
              (exactly 4 features — separate scalar inputs will fail)
-    outputs: ONE tensor — a [N,2] probability matrix (column 1 =
-             P(SEPSIS_ONSET=1)), or a single value per request row.
-             Separate scalar outputs will fail.
+    outputs: must include an [N,2] probability matrix (column 1 =
+             P(SEPSIS_ONSET=1)); or, if the graph has exactly one
+             output, that single value per request row.
+             Scalar-only outputs fail at scoring time.
   Fallback priors when vitals are incomplete: 0.974 / 0.026.
-  NOTE: train/publish ONLY these 4 vitals — a 6-feature export will not
-  load into TierAScorer (input width mismatch).
+  NOTE: train/publish ONLY these 4 vitals — a 6-feature export loads but
+  fails at scoring time (input width mismatch).
 ====================================================================*/
 
 /* SAS Model Manager ONNX export is performed via the Models UI or the
