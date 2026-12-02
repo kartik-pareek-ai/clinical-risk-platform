@@ -97,7 +97,8 @@ async def run_astin_score(request: Request) -> dict[str, Any]:
             "SCORE": score,
             "RISK_BAND": risk_band(score),
             "REASON_CODES": reasons,
-            "PATIENT_TOKEN": row.get("patient_token", "pt-unknown"),
+            "PATIENT_TOKEN": row.get("patient_token", row.get("PATIENT_TOKEN", "pt-unknown")),
+            "ROW_ID": row.get("ROW_ID"),
         })
     _CAS_TABLES[out_table] = scored_rows
     return {"status": "completed", "outTable": out_table, "rows": len(scored_rows)}

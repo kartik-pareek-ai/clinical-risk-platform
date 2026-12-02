@@ -76,11 +76,17 @@ class ViyaRestAdapter:
         table = f"APP_{task.upper()}_{uuid.uuid4().hex[:12]}"
         start = time.perf_counter()
 
-        # 1. Upload batch rows as a CAS table. Row payloads carry the
-        # de-identified feature vector; real Viya ignores unknown fields.
+        # 1. Upload batch rows as a CAS table. Each row carries a unique
+        # ROW_ID so outputs can be correlated 1:1 even when the same
+        # patient_token appears twice with different features. ASTORE
+        # scoring preserves passthrough columns, so ROW_ID survives.
         row_payload = [
-            {"patient_token": r.get("patient_token"), "features": r.get("features", {})}
-            for r in rows
+            {
+                "ROW_ID": str(i),
+                "patient_token": r.get("patient_token"),
+                "features": r.get("features", {}),
+            }
+            for i, r in enumerate(rows)
         ]
         upload = await self._client.post(
             self._cas_url("table", "tableUpsertCas"),
@@ -100,7 +106,6 @@ class ViyaRestAdapter:
                 "table": {"caslib": "CASUSER", "name": table},
                 "outTable": {"caslib": "CASUSER", "name": f"{table}_SCORED"},
                 "rowCount": len(rows),
-                "features": [r.get("features", {}) for r in rows],
             },
         )
         score.raise_for_status()
@@ -122,13 +127,29 @@ class ViyaRestAdapter:
             except httpx.HTTPError:
                 pass
 
-        # Pair outputs back to inputs by patient_token when present so
-        # positional drift can never misattribute a score.
-        by_token = {
-            r.get("PATIENT_TOKEN"): r for r in records if r.get("PATIENT_TOKEN")
-        }
-        ordered = [by_token.get(r.get("patient_token"), records[i] if i < len(records) else {})
-                   for i, r in enumerate(rows)]
+        # Pair outputs back to inputs by ROW_ID. Every input must have
+        # exactly one matching output — a missing or duplicated ROW_ID
+        # means CAS returned incomplete/misaligned results and we must
+        # fail the batch rather than assign another patient's score.
+        expected = {str(i) for i in range(len(rows))}
+        by_row_id: dict[str, dict[str, Any]] = {}
+        for rec in records:
+            rid = rec.get("ROW_ID")
+            if rid is None:
+                raise RuntimeError(
+                    "CAS scoring output missing ROW_ID passthrough column"
+                )
+            rid = str(rid)
+            if rid in by_row_id:
+                raise RuntimeError(f"duplicate ROW_ID in CAS output: {rid}")
+            by_row_id[rid] = rec
+        missing = expected - by_row_id.keys()
+        if missing:
+            raise RuntimeError(
+                f"CAS scoring returned {len(missing)} missing ROW_ID(s): "
+                f"{sorted(missing)[:5]}"
+            )
+        ordered = [by_row_id[str(i)] for i in range(len(rows))]
 
         return [
             ScoreResult(
