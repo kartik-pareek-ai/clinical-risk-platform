@@ -87,6 +87,25 @@ docker compose logs -f worker
 curl http://localhost:8000/api/v1/risk -H "Authorization: Bearer $TOKEN"
 ```
 
+## Model artifact prerequisite (Tier-A scoring)
+
+`models/sepsis_tier_a.onnx` is **gitignored by policy** — model binaries
+are produced by the model factory (SAS Model Manager) or the local
+baseline trainer, never committed. Before `docker compose build`,
+generate it once:
+
+```bash
+cd models
+python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # Windows
+.venv/Scripts/python export_onnx.py        # writes sepsis_tier_a.onnx
+```
+
+The Dockerfile copies only `models/*.onnx` into the image at `/models/`.
+Without the artifact the API still starts — `/health` reports
+`scoring.tier_a: "unavailable"` and `/api/v1/score` returns 503 rather
+than scoring on missing data. To use the SAS-exported artifact instead,
+drop the Viya `.onnx` at `models/sepsis_tier_a.onnx` before building.
+
 ## Switching scoring adapters
 
 | `SCORING_ADAPTER` | Behavior |
