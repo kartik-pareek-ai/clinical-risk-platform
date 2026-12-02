@@ -7,6 +7,7 @@ hash-chained audit event (21 CFR Part 11).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -77,7 +78,8 @@ async def store_phi_payload(
 ) -> None:
     """Envelope-encrypt the Patient resource into the PHI vault."""
     plaintext = json.dumps(patient_resource, sort_keys=True).encode()
-    envelope, version = kms_mod.encrypt_payload(kms, plaintext)
+    # KMS calls are synchronous/blocking — keep them off the event loop.
+    envelope, version = await asyncio.to_thread(kms_mod.encrypt_payload, kms, plaintext)
     await conn.execute(
         """
         INSERT INTO phi_vault (tenant_id, patient_token, encrypted_payload, kek_version)

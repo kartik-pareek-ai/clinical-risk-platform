@@ -60,11 +60,12 @@ async def ingest_bundle(
     patient_map: dict[str, str] = {}
     kms = kms_mod.get_kms(settings)
 
-    for res in resources:
-        if res.resource_type == "Patient" and res.patient_ref:
-            patient_map[res.patient_ref] = tokenizer.patient_token(
-                principal.tenant_id, res.patient_ref, secret
-            )
+    # Token is a deterministic HMAC — any resource referencing
+    # "Patient/{fhir_id}" resolves to the same token even when the Patient
+    # resource itself is not in this bundle.
+    all_patient_refs = {res.patient_ref for res in resources if res.patient_ref}
+    for ref in all_patient_refs:
+        patient_map[ref] = tokenizer.patient_token(principal.tenant_id, ref, secret)
 
     # De-identified feature vectors per patient token, computed at ingest
     # while raw Observation JSON is still in memory (it is never persisted).

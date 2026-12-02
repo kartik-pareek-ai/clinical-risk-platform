@@ -91,15 +91,16 @@ async def run_forever() -> None:
 
                 batch: list[tuple[str, dict[str, Any]]] = []
                 ids: list[str] = []
-                features_by_token: dict[str, dict[str, float]] = {}
                 for _s, entries in msgs:
                     for mid, fields in entries:
                         ids.append(mid)
                         try:
                             event = json.loads(fields.get("event", "{}"))
-                            features_by_token.update(event.get("features") or {})
+                            event_features = event.get("features") or {}
                             for tok in event.get("patient_tokens", []):
-                                batch.append((tok, {"features": features_by_token.get(tok, {})}))
+                                feats = event_features.get(tok, {})
+                                if feats:
+                                    batch.append((tok, {"features": feats}))
                         except (json.JSONDecodeError, KeyError) as exc:
                             await _dlq(tenant_id, mid, str(fields), str(exc))
                             await r.xack(stream, GROUP, mid)

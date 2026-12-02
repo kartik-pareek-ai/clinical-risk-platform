@@ -63,25 +63,39 @@ class AwsKms:
 
 
 class AzureKeyVaultKms:
-    """Azure Key Vault provider — RSA-OAEP-256 wrap/unwrap of AES-256 DEKs."""
+    """Azure Key Vault provider — RSA-OAEP-256 wrap/unwrap of AES-256 DEKs.
+
+    The wrapped-DEK blob embeds the key version identifier so key rotation
+    never strands existing ciphertext: [2-byte key_id len][key_id][wrapped DEK].
+    """
 
     def __init__(self, vault_url: str, key_name: str):
         from azure.identity import DefaultAzureCredential
-        from azure.keyvault.keys.crypto import CryptographyClient, KeyWrapAlgorithm
+        from azure.keyvault.keys.crypto import KeyWrapAlgorithm
 
-        cred = DefaultAzureCredential()
+        self._cred = DefaultAzureCredential()
+        self._vault_url = vault_url.rstrip("/")
+        self._key_name = key_name
         self._wrap_algo = KeyWrapAlgorithm.rsa_oaep_256
-        self._client = CryptographyClient(
-            f"{vault_url.rstrip('/')}/keys/{key_name}", credential=cred
-        )
+        self._client = self._crypto_client(f"{self._vault_url}/keys/{key_name}")
+
+    def _crypto_client(self, key_id: str):
+        from azure.keyvault.keys.crypto import CryptographyClient
+
+        return CryptographyClient(key_id, credential=self._cred)
 
     def generate_data_key(self) -> tuple[bytes, bytes]:
         dek = AESGCM.generate_key(bit_length=256)
-        wrapped = self._client.wrap_key(self._wrap_algo, dek).encrypted_key
-        return dek, wrapped
+        result = self._client.wrap_key(self._wrap_algo, dek)
+        key_id = (result.key_id or "").encode()
+        return dek, len(key_id).to_bytes(2, "big") + key_id + result.encrypted_key
 
     def decrypt_data_key(self, wrapped: bytes) -> bytes:
-        return self._client.unwrap_key(self._wrap_algo, wrapped).key
+        klen = int.from_bytes(wrapped[:2], "big")
+        key_id = wrapped[2 : 2 + klen].decode()
+        ciphertext = wrapped[2 + klen :]
+        client = self._crypto_client(key_id) if key_id else self._client
+        return client.unwrap_key(self._wrap_algo, ciphertext).key
 
 
 def _load_local_kek(settings: Settings) -> bytes:
