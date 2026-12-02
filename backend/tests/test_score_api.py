@@ -7,6 +7,7 @@ test_tier_a_scorer.py (skipped when the artifact is absent).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,20 @@ class FakeScorer:
 
     def score(self, vitals: dict[str, Any]) -> dict[str, Any]:
         self.last_vitals = vitals
+        import math
+
+        keys = ("SPO2", "SYSTOLIC_BP", "TEMPERATURE", "WBC")
+
+        def _bad(k: str) -> bool:
+            v = vitals.get(k)
+            if v is None:
+                return True
+            try:
+                return not math.isfinite(float(v))
+            except (TypeError, ValueError):
+                return True
+
+        is_fallback = any(_bad(k) for k in keys)
         spo2 = float(vitals.get("SPO2") or 0)
         sbp = float(vitals.get("SYSTOLIC_BP") or 0)
         temp = float(vitals.get("TEMPERATURE") or 0)
@@ -55,11 +70,8 @@ class FakeScorer:
                      "direction": "increases_risk" if spo2 < 92 else "neutral"},
                 ],
             },
-            "fallback": any(vitals.get(k) is None for k in
-                            ("SPO2", "SYSTOLIC_BP", "TEMPERATURE", "WBC")),
-            "fallback_reason": "missing vital" if any(
-                vitals.get(k) is None for k in
-                ("SPO2", "SYSTOLIC_BP", "TEMPERATURE", "WBC")) else None,
+            "fallback": is_fallback,
+            "fallback_reason": "missing or invalid vital" if is_fallback else None,
         }
 
 
@@ -167,3 +179,35 @@ def test_real_scorer_artifact_if_present(tmp_path):
     feats = result["explainability"]["features"]
     assert len(feats) == 4
     assert all("direction" in f and "delta_p_sepsis" in f for f in feats)
+
+
+def test_non_finite_vital_falls_back_and_audit_is_valid_json(client, tmp_path):
+    """1e999 parses to inf — scorer falls back AND the audit line stays
+    strict-valid JSON (non-finite floats become null)."""
+    c, auditor = client
+    resp = c.post(
+        "/api/v1/score",
+        content=b'{"SPO2": 1e999, "SYSTOLIC_BP": 120, "TEMPERATURE": 37.0, "WBC": 8.0}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["fallback"] is True
+
+    raw = (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
+    # Strict JSON: reject Infinity/NaN tokens.
+    rec = json.loads(raw, parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+    assert rec["input_vitals"]["SPO2"] is None
+
+
+def test_fallback_result_shape_complete():
+    """Fallback responses still carry model identity + explainability."""
+    from app.sas.tier_a import TierAScorer
+
+    scorer = TierAScorer(model_path="/nonexistent/model.onnx")
+    result = scorer.score({"SPO2": 98})  # missing 3 vitals → fallback
+    assert result["fallback"] is True
+    assert result["model_id"]
+    assert result["model_version"]
+    assert "explainability" in result
+    assert result["TIER_A_ALERT"] is False

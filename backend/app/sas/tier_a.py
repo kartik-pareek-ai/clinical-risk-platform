@@ -19,6 +19,7 @@ P_SEPSIS_ONSET1 is reported as that feature's directional contribution.
 from __future__ import annotations
 
 import math
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,7 @@ class TierAScorer:
         self.model_path = Path(model_path)
         self.alert_threshold = alert_threshold
         self._session = None
+        self._session_lock = threading.Lock()
 
     @property
     def available(self) -> bool:
@@ -69,16 +71,21 @@ class TierAScorer:
     def _load(self):
         if self._session is not None:
             return self._session
-        if not self.available:
-            raise ModelUnavailableError(
-                f"ONNX model not found: {self.model_path}"
-            )
-        import onnxruntime as ort
+        # Lazy session init is coordinated — concurrent first requests
+        # must not race ort.InferenceSession construction.
+        with self._session_lock:
+            if self._session is not None:
+                return self._session
+            if not self.available:
+                raise ModelUnavailableError(
+                    f"ONNX model not found: {self.model_path}"
+                )
+            import onnxruntime as ort
 
-        self._session = ort.InferenceSession(
-            str(self.model_path), providers=["CPUExecutionProvider"]
-        )
-        return self._session
+            self._session = ort.InferenceSession(
+                str(self.model_path), providers=["CPUExecutionProvider"]
+            )
+            return self._session
 
     # -- internals ------------------------------------------------------
 
@@ -129,10 +136,19 @@ class TierAScorer:
             "TIER_A_ALERT": p1 >= threshold,
         }
 
-    @staticmethod
-    def _fallback(reason: str) -> dict[str, Any]:
-        result = TierAScorer._result(P0_FALLBACK, P1_FALLBACK, 0.5)
-        result.update({"fallback": True, "fallback_reason": reason})
+    def _fallback(self, reason: str) -> dict[str, Any]:
+        result = self._result(P0_FALLBACK, P1_FALLBACK, self.alert_threshold)
+        result.update({
+            "model_id": _MODEL_ID,
+            "model_version": _MODEL_VERSION,
+            "explainability": {
+                "baseline_p1": P1_FALLBACK,
+                "features": [],
+                "note": "attribution unavailable for incomplete vitals",
+            },
+            "fallback": True,
+            "fallback_reason": reason,
+        })
         return result
 
     # -- public API -----------------------------------------------------

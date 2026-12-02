@@ -8,6 +8,7 @@ EHR integration or the clinical dashboard's manual-entry form).
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -81,7 +82,9 @@ async def score_patient(
             "Tier-A scoring model unavailable",
         )
 
-    result = scorer.score(vitals)
+    # Inference (incl. lazy session init) is synchronous CPU work — keep
+    # it off the event loop so other requests aren't blocked.
+    result = await asyncio.to_thread(scorer.score, vitals)
     request_id = uuid.uuid4().hex
 
     await auditor.record({

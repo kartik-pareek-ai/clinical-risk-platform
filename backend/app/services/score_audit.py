@@ -11,9 +11,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+def _sanitize(value: Any) -> Any:
+    """Replace non-finite floats (inf/nan) with None so every audit line
+    is strict-valid JSON — Python's default encoder would emit the
+    non-standard Infinity/NaN tokens."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _sanitize(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize(v) for v in value]
+    return value
 
 
 class ScoreAuditor:
@@ -23,7 +37,7 @@ class ScoreAuditor:
     async def record(self, entry: dict[str, Any]) -> None:
         record = {
             "ts": datetime.now(timezone.utc).isoformat(),
-            **entry,
+            **_sanitize(entry),
         }
         line = json.dumps(record, separators=(",", ":"), default=str) + "\n"
         await asyncio.to_thread(self._append, line)

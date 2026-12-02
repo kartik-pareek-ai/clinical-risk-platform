@@ -56,6 +56,9 @@ services:
         condition: service_healthy
     ports:
       - "8000:8000"
+    volumes:
+      # Scoring audit JSONL must survive container replacement.
+      - auditlogs:/srv/logs
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 15s
@@ -119,3 +122,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  auditlogs:

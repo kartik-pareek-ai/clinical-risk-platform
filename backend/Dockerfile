@@ -1,3 +1,11 @@
+FROM python:3.12-slim AS artifacts
+# Ship only the ONNX model artifact(s) into the runtime image — the
+# models/ directory also contains training scripts and data that must
+# not ship in the API image.
+COPY models/ /models-src/
+RUN mkdir -p /models && \
+    cp /models-src/*.onnx /models/ 2>/dev/null || true
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -10,7 +18,7 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/app ./app
-COPY models ./models
+COPY --from=artifacts /models/ /models/
 
 ENV ONNX_SEPSIS_MODEL_PATH=/models/sepsis_tier_a.onnx \
     SCORE_AUDIT_LOG_PATH=/srv/logs/scoring_audit.jsonl
