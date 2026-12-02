@@ -60,9 +60,25 @@ def observation_to_feature(resource: dict[str, Any]) -> tuple[str, float, dateti
     if not isinstance(value, dict) or "value" not in value:
         return None
     try:
-        return LOINC_MAP[code], float(value["value"]), _clinical_time(resource)
+        number = float(value["value"])
     except (TypeError, ValueError):
         return None
+    name = LOINC_MAP[code]
+    if name == "temperature":
+        # Models are trained on Celsius. The UCUM `code` is authoritative;
+        # the free-text `unit` label is only a fallback hint. Unknown
+        # machine-readable codes are refused rather than scored as Celsius.
+        unit_code = value.get("code")
+        unit_label = value.get("unit")
+        label = unit_label.strip().lower() if isinstance(unit_label, str) else ""
+        is_fahrenheit = unit_code in ("[degF]", "degF") or (
+            not unit_code and label in ("[degf]", "degf", "fahrenheit", "°f")
+        )
+        if is_fahrenheit:
+            number = (number - 32.0) * 5.0 / 9.0
+        elif unit_code and unit_code not in ("Cel", "[degC]"):
+            return None
+    return name, number, _clinical_time(resource)
 
 
 def build_feature_vector(observations: list[dict[str, Any]]) -> dict[str, float]:

@@ -71,14 +71,18 @@ def _obs(
     value: float,
     patient: str = "p-1",
     ts: str = "2026-12-02T10:00:00Z",
+    unit_code: str | None = None,
 ) -> dict[str, Any]:
+    vq: dict[str, Any] = {"value": value}
+    if unit_code:
+        vq["code"] = unit_code
     return {
         "resourceType": "Observation",
         "status": "final",
         "code": {"coding": [{"system": "http://loinc.org", "code": code}]},
         "subject": {"reference": f"Patient/{patient}"},
         "effectiveDateTime": ts,
-        "valueQuantity": {"value": value, "unit": "unit"},
+        "valueQuantity": vq,
     }
 
 
@@ -136,10 +140,12 @@ def test_fhir_score_single_observation(client):
     pred = ra["prediction"][0]
     assert pred["probabilityDecimal"] == pytest.approx(0.026)
     assert pred["qualitativeRisk"]["coding"][0]["code"] == "low"
-    # Audit recorded with fhir endpoint marker
+    # Audit recorded with fhir endpoint marker; raw patient reference
+    # must NOT be persisted (PHI minimization — token only).
     rec = auditor.read_all()[-1]
     assert rec["endpoint"] == "fhir_score"
-    assert rec["fhir_patient_ref"] == "Patient/p-1"
+    assert rec["patient_token"].startswith("pt-")
+    assert "fhir_patient_ref" not in rec
 
 
 def test_fhir_score_bundle_high_risk(client):
@@ -181,6 +187,54 @@ def test_fhir_score_multiple_patients(client):
     assert by_ref["Patient/p-1"]["score"]["TIER_A_ALERT"] is False
     assert by_ref["Patient/p-2"]["score"]["TIER_A_ALERT"] is True
     assert len(auditor.read_all()) == 2
+
+
+def test_fhir_score_absolute_patient_refs_stay_distinct(client):
+    """Absolute references on different FHIR bases are different patients —
+    they must not merge into one anonymous assessment."""
+    c, _ = client
+    o1 = _obs("59408-5", 98.0)
+    o1["subject"]["reference"] = "https://fhir.example.org/r4/Patient/a"
+    o2 = _obs("59408-5", 85.0)
+    o2["subject"]["reference"] = "https://other.example.org/fhir/Patient/a"
+    resp = c.post("/api/v1/fhir/score", json=_bundle(o1, o2))
+    assert resp.status_code == 200
+    assessments = resp.json()["assessments"]
+    assert len(assessments) == 2
+    refs = {a["patient_ref"] for a in assessments}
+    assert refs == {
+        "https://fhir.example.org/r4/Patient/a",
+        "https://other.example.org/fhir/Patient/a",
+    }
+
+
+def test_fhir_score_rejects_subjectless_observation(client):
+    c, _ = client
+    obs = _obs("59408-5", 98.0)
+    del obs["subject"]
+    resp = c.post("/api/v1/fhir/score", json=obs)
+    assert resp.status_code == 422
+
+
+def test_fhir_score_rejects_non_patient_subject(client):
+    c, _ = client
+    obs = _obs("59408-5", 98.0)
+    obs["subject"]["reference"] = "Device/monitor-1"
+    resp = c.post("/api/v1/fhir/score", json=obs)
+    assert resp.status_code == 422
+
+
+def test_fhir_score_degf_temperature_converted(client):
+    """98.6 [degF] must reach the model as ~37.0 Celsius, not 98.6."""
+    c, _ = client
+    obs = _obs("8310-5", 98.6, unit_code="[degF]")
+    resp = c.post("/api/v1/fhir/score", json=_bundle(
+        _obs("59408-5", 98.0), _obs("8480-6", 120.0),
+        _obs("6690-2", 7.0), obs,
+    ))
+    assert resp.status_code == 200
+    vitals = resp.json()["assessments"][0]["input_vitals"]
+    assert vitals["TEMPERATURE"] == pytest.approx(37.0, abs=0.01)
 
 
 def test_fhir_score_rejects_bad_resource(client):

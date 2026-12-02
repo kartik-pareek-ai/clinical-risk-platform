@@ -13,7 +13,7 @@ function parseField(raw: string): number | undefined {
 export function VitalsScorer({
   onResult,
 }: {
-  onResult: (r: ScoreResponse) => void
+  onResult: (r: ScoreResponse | null) => void
 }) {
   const [fields, setFields] = useState<Record<keyof Vitals, string>>({
     SPO2: '',
@@ -37,6 +37,9 @@ export function VitalsScorer({
   const submit = async () => {
     setBusy(true)
     setError(null)
+    // Clear the previous patient's assessment up front — a failed
+    // rescore must not leave stale results on screen.
+    onResult(null)
     try {
       const body: Record<string, unknown> = {}
       for (const f of VITAL_FIELDS) {

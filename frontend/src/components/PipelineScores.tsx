@@ -59,25 +59,27 @@ export function PipelineScores() {
 
   useEffect(() => {
     let cancelled = false
-    let seq = 0
+    let timer: number | undefined
     const load = () => {
-      const my = ++seq
       apiGet<{ patients?: RiskRow[] }>('/api/v1/risk?limit=50')
         .then((d) => {
-          if (!cancelled && my === seq) {
-            setRows(d.patients ?? [])
-            setError(null)
-          }
+          if (cancelled) return
+          setRows(d.patients ?? [])
+          setError(null)
         })
         .catch((e) => {
-          if (!cancelled && my === seq) setError(e instanceof Error ? e.message : 'Request failed')
+          if (!cancelled) setError(e instanceof Error ? e.message : 'Request failed')
+        })
+        .finally(() => {
+          // Schedule the next poll only after this request settles, so a
+          // slow response can never be invalidated by a newer tick.
+          if (!cancelled) timer = window.setTimeout(load, 10_000)
         })
     }
     load()
-    const timer = setInterval(load, 10_000)
     return () => {
       cancelled = true
-      clearInterval(timer)
+      if (timer !== undefined) clearTimeout(timer)
     }
   }, [])
 

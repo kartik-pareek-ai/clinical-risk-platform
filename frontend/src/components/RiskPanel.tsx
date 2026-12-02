@@ -63,7 +63,7 @@ export function RiskPanel({ result }: { result: ScoreResponse | null }) {
   }
 
   const p1 = result.P_SEPSIS_ONSET1 ?? 0
-  const threshold = 0.5
+  const threshold = result.alert_threshold ?? 0.5
   const features = result.explainability?.features ?? []
   const maxDelta = Math.max(...features.map((f) => Math.abs(f.delta_p_sepsis)), 0.0001)
 

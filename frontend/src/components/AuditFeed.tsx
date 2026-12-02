@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { apiGet } from '../api'
 import type { AuditEntry, AuditFeedResponse } from '../types'
 
@@ -22,21 +22,27 @@ export function AuditFeed() {
   const [error, setError] = useState<string | null>(null)
   const [alertsOnly, setAlertsOnly] = useState(false)
 
-  const load = useCallback(() => {
-    const qs = alertsOnly ? '?limit=50&alert_only=true' : '?limit=50'
-    apiGet<AuditFeedResponse>(`/api/v1/audit/scores${qs}`)
-      .then((d) => {
-        setData(d)
-        setError(null)
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Request failed'))
-  }, [alertsOnly])
-
   useEffect(() => {
-    load()
-    const timer = setInterval(load, 10_000)
-    return () => clearInterval(timer)
-  }, [load])
+    let active = true
+    const qs = alertsOnly ? '?limit=50&alert_only=true' : '?limit=50'
+    const fetchFeed = () => {
+      apiGet<AuditFeedResponse>(`/api/v1/audit/scores${qs}`)
+        .then((d) => {
+          if (!active) return
+          setData(d)
+          setError(null)
+        })
+        .catch((e) => {
+          if (active) setError(e instanceof Error ? e.message : 'Request failed')
+        })
+    }
+    fetchFeed()
+    const timer = setInterval(fetchFeed, 10_000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [alertsOnly])
 
   const entries: AuditEntry[] = data?.entries ?? []
 

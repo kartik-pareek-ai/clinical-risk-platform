@@ -23,6 +23,7 @@ export type ScoreResponse = {
   I_SEPSIS_ONSET: string
   EM_CLASSIFICATION: string
   TIER_A_ALERT: boolean
+  alert_threshold?: number
   model_id?: string
   model_version?: string
   latency_ms?: number

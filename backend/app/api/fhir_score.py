@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -42,13 +43,30 @@ _FHIR_SYSTEM = "https://clinical-risk-platform/sas"
 _PROBABILITY_SYSTEM = "http://terminology.hl7.org/CodeSystem/risk-assessment-probability"
 
 
+_ABSOLUTE_PATIENT_RE = re.compile(r"^https?://[^/]+(?:/[^\s]*)?/Patient/[^/\s]+$")
+
+
 def _subject_ref(obs: dict[str, Any]) -> str | None:
+    """Resolve the Observation's patient identity.
+
+    Returns the reference string for relative ``Patient/{id}``, absolute
+    ``https://host/fhir/Patient/{id}`` (full URL kept — distinct bases are
+    distinct patients), and contained ``#id`` references. Raises 422 for
+    references that do not identify a Patient so distinct subjects can
+    never silently merge into one anonymous assessment.
+    """
     subject = obs.get("subject")
-    if isinstance(subject, dict):
-        ref = subject.get("reference")
-        if isinstance(ref, str) and ref.startswith("Patient/"):
-            return ref
-    return None
+    if not isinstance(subject, dict):
+        return None
+    ref = subject.get("reference")
+    if not isinstance(ref, str) or not ref:
+        return None
+    if ref.startswith("Patient/") or ref.startswith("#") or _ABSOLUTE_PATIENT_RE.match(ref):
+        return ref
+    raise HTTPException(
+        status.HTTP_422_UNPROCESSABLE_ENTITY,
+        f"Unsupported Observation.subject.reference: {ref!r}",
+    )
 
 
 def _extract_observations(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -74,10 +92,17 @@ def _extract_observations(payload: dict[str, Any]) -> list[dict[str, Any]]:
     )
 
 
-def _patient_fhir_id(ref: str | None) -> str | None:
-    if ref and ref.startswith("Patient/"):
+def _patient_fhir_id(ref: str) -> str:
+    """Extract the patient identifier from a relative, absolute, or
+    contained FHIR reference."""
+    if ref.startswith("#"):
+        return ref[1:]
+    tail = ref.rsplit("/Patient/", 1)
+    if len(tail) == 2:
+        return tail[1]
+    if ref.startswith("Patient/"):
         return ref.split("/", 1)[1]
-    return None
+    return ref
 
 
 def _qualitative_risk(p1: float, threshold: float) -> str:
@@ -90,7 +115,7 @@ def _qualitative_risk(p1: float, threshold: float) -> str:
 
 def _risk_assessment(
     *,
-    patient_ref: str | None,
+    patient_ref: str,
     result: dict[str, Any],
     request_id: str,
     index: int,
@@ -133,9 +158,10 @@ def _risk_assessment(
             },
             "rationale": rationale,
         }],
+        # RiskAssessment.subject is required by FHIR R4 — subjectless
+        # requests are rejected before scoring, so this is always set.
+        "subject": {"reference": patient_ref},
     }
-    if patient_ref:
-        assessment["subject"] = {"reference": patient_ref}
     return assessment
 
 
@@ -178,11 +204,23 @@ async def fhir_score(
     if not secret:
         secret = settings.local_kek or "dev-token-secret"
 
-    # Group Observations by referenced patient; unreferenced vitals are
-    # scored as a single anonymous assessment.
-    by_patient: dict[str | None, list[dict[str, Any]]] = {}
+    # Every scored Observation must identify its patient — a subjectless
+    # reading cannot produce a valid FHIR RiskAssessment and must not be
+    # silently merged into an anonymous group.
+    subjectless = sum(1 for obs in observations if _subject_ref(obs) is None)
+    if subjectless:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"{subjectless} Observation(s) lack a Patient subject reference",
+        )
+
+    # Group Observations by referenced patient; absolute references keep
+    # their full URL so patients on different FHIR bases stay distinct.
+    by_patient: dict[str, list[dict[str, Any]]] = {}
     for obs in observations:
-        by_patient.setdefault(_subject_ref(obs), []).append(obs)
+        ref = _subject_ref(obs)
+        assert ref is not None  # subjectless rejected above
+        by_patient.setdefault(ref, []).append(obs)
 
     if not scorer.available:
         raise HTTPException(
@@ -202,10 +240,8 @@ async def fhir_score(
             if lower_name in features
         }
         fhir_id = _patient_fhir_id(patient_ref)
-        patient_token = (
-            tokenizer.patient_token(principal.tenant_id, fhir_id, secret)
-            if fhir_id
-            else None
+        patient_token = tokenizer.patient_token(
+            principal.tenant_id, fhir_id, secret
         )
 
         result = await asyncio.to_thread(scorer.score, vitals)
@@ -216,7 +252,6 @@ async def fhir_score(
             "actor": principal.sub,
             "tenant_id": principal.tenant_id,
             "patient_token": patient_token,
-            "fhir_patient_ref": patient_ref,
             "input_vitals": vitals,
             "model_id": result.get("model_id"),
             "model_version": result.get("model_version"),
