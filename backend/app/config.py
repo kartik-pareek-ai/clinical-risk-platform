@@ -1,0 +1,76 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_env: str = "development"
+    app_name: str = "clinical-risk-platform"
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+    log_level: str = "INFO"
+
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "clinical_risk"
+    postgres_user: str = "app"
+    postgres_password: str = ""
+    database_url: str = ""
+
+    redis_host: str = "localhost"
+    redis_port: int = 6379
+    redis_password: str = ""
+    redis_url: str = ""
+
+    oidc_issuer: str = ""
+    oidc_jwks_url: str = ""
+    oidc_audience: str = "clinical-risk-api"
+    oidc_client_id: str = "clinical-risk-web"
+    dev_static_token: str = ""
+
+    sas_viya_base_url: str = ""
+    sas_viya_user_token: str = ""
+    sas_cas_http_path: str = "/cas-shared-default-http/"
+    sas_model_repository_path: str = "/modelRepository"
+
+    scoring_adapter: str = "mock"  # mock | onnx | viya_rest
+    scoring_batch_size: int = 50
+    scoring_batch_window_ms: int = 3000
+    sas_call_timeout_ms: int = 8000
+    sas_breaker_failure_threshold: int = 5
+    sas_breaker_reset_timeout_s: int = 30
+
+    onnx_sepsis_model_path: str = "/models/sepsis_champion.onnx"
+    onnx_readmission_model_path: str = ""
+
+    kms_provider: str = "local"  # local | aws | azure
+    local_kek: str = ""
+    aws_kms_key_id: str = ""
+    aws_region: str = ""
+    azure_key_vault_url: str = ""
+
+    audit_seal_interval_hours: int = 24
+    data_retention_days: int = 2190
+
+    @property
+    def dsn(self) -> str:
+        if self.database_url:
+            return self.database_url
+        return (
+            f"postgresql://{self.postgres_user}:{self.postgres_password}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+    @property
+    def redis_dsn(self) -> str:
+        if self.redis_url:
+            return self.redis_url
+        auth = f":{self.redis_password}@" if self.redis_password else ""
+        return f"redis://{auth}{self.redis_host}:{self.redis_port}/0"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

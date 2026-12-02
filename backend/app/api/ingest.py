@@ -1,0 +1,88 @@
+"""FHIR R4 Bundle ingest endpoint.
+
+Validates the bundle, tokenizes PHI, persists de-identified resources,
+enqueues scoring work, and writes hash-chained audit events. Returns 202 —
+scoring is asynchronous by design (micro-batch on CAS).
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+
+from app.auth.oidc import Principal, get_principal
+from app.config import Settings, get_settings
+from app.db.pool import tenant_conn
+from app.fhir.validator import FhirValidationError, validate_bundle
+from app.security import kms as kms_mod
+from app.security import tokenizer
+from app.services import ingest as ingest_svc
+
+router = APIRouter()
+
+
+@router.post("/fhir/ingest", status_code=status.HTTP_202_ACCEPTED)
+async def ingest_bundle(
+    request: Request,
+    principal: Principal = Depends(get_principal),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    body = await request.body()
+    try:
+        bundle = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid JSON body") from exc
+
+    try:
+        resources = validate_bundle(bundle)
+    except FhirValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+
+    # Build patient token map: FHIR Patient.id → tenant-scoped token.
+    secret = settings.local_kek or settings.postgres_password or "dev-token-secret"
+    patient_map: dict[str, str] = {}
+    kms = kms_mod.get_kms(settings)
+
+    for res in resources:
+        if res.resource_type == "Patient" and res.patient_ref:
+            patient_map[res.patient_ref] = tokenizer.patient_token(
+                principal.tenant_id, res.patient_ref, secret
+            )
+
+    event_id = uuid.uuid4().hex
+    async with tenant_conn(principal.tenant_id) as conn:
+        counts = await ingest_svc.persist_bundle(
+            conn, settings, principal.tenant_id, principal.sub, resources, patient_map
+        )
+        # Encrypt Patient resources into the PHI vault (PHI plane).
+        for res in resources:
+            if res.resource_type == "Patient":
+                await ingest_svc.store_phi_payload(
+                    conn, kms, principal.tenant_id,
+                    patient_map[res.patient_ref], res.raw,
+                )
+        await ingest_svc.audit_event(
+            conn, principal.tenant_id, principal.sub, "fhir.ingest", event_id,
+            {"bundle_type": bundle.get("type"), "resources": len(resources), **counts},
+        )
+
+    # Enqueue de-identified scoring work.
+    await ingest_svc.enqueue_scoring(
+        principal.tenant_id,
+        {
+            "event_id": event_id,
+            "patient_tokens": sorted(set(patient_map.values())),
+            "resource_types": sorted({r.resource_type for r in resources}),
+        },
+    )
+
+    return {
+        "event_id": event_id,
+        "status": "accepted",
+        "resources_received": len(resources),
+        "resources_inserted": counts["inserted"],
+        "duplicates_skipped": counts["skipped_duplicates"],
+    }
