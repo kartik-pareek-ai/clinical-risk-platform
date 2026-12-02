@@ -1,0 +1,141 @@
+"""Live-database integration tests — RLS isolation, audit immutability,
+outbox claiming. Run only when TEST_DATABASE_URL is set (CI service or
+local docker compose)."""
+
+from __future__ import annotations
+
+import os
+import uuid
+
+import asyncpg
+import pytest
+
+DSN = os.environ.get(
+    "TEST_DATABASE_URL",
+    "postgresql://app:change-me-dev-only@localhost:5432/clinical_risk",
+)
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        not os.environ.get("RUN_INTEGRATION_TESTS"),
+        reason="set RUN_INTEGRATION_TESTS=1 with a live Postgres",
+    ),
+]
+
+
+@pytest.fixture
+async def conn():
+    c = await asyncpg.connect(DSN)
+    yield c
+    await c.close()
+
+
+@pytest.fixture
+async def tenants(conn):
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    await conn.execute(
+        "INSERT INTO tenants (id, name) VALUES ($1,$2),($3,$4) ON CONFLICT DO NOTHING",
+        a, "tenant-a", b, "tenant-b",
+    )
+    return a, b
+
+
+@pytest.mark.asyncio
+async def test_rls_blocks_cross_tenant_read(conn, tenants):
+    ta, tb = tenants
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", ta)
+    await conn.execute(
+        "INSERT INTO fhir_resources (tenant_id, patient_token, resource_type, fhir_id, version_id, resource_hash) "
+        "VALUES ($1,'pt-x','Observation','o1','','h')",
+        ta,
+    )
+    # Same connection, switch tenant — must see zero rows.
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", tb)
+    count = await conn.fetchval(
+        "SELECT count(*) FROM fhir_resources WHERE patient_token = 'pt-x'"
+    )
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_rls_blocks_cross_tenant_write(conn, tenants):
+    ta, tb = tenants
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", tb)
+    with pytest.raises(asyncpg.PostgresError):
+        await conn.execute(
+            "INSERT INTO fhir_resources (tenant_id, patient_token, resource_type, fhir_id, version_id, resource_hash) "
+            "VALUES ($1,'pt-y','Observation','o2','','h')",
+            ta,  # writing as tenant A while scoped to tenant B
+        )
+
+
+@pytest.mark.asyncio
+async def test_audit_append_and_verify(conn, tenants):
+    ta, _ = tenants
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", ta)
+    ch1 = await conn.fetchval(
+        "SELECT audit_append($1,'tester','test.action','obj-1','{}'::jsonb)", ta
+    )
+    ch2 = await conn.fetchval(
+        "SELECT audit_append($1,'tester','test.action','obj-2','{}'::jsonb)", ta
+    )
+    assert ch1 != ch2
+    rows = await conn.fetch(
+        "SELECT chain_hash, prev_hash FROM audit_log WHERE tenant_id=$1 ORDER BY id", ta
+    )
+    assert rows[1]["prev_hash"] == rows[0]["chain_hash"]
+
+
+@pytest.mark.asyncio
+async def test_audit_immutability(conn, tenants):
+    ta, _ = tenants
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", ta)
+    await conn.fetchval(
+        "SELECT audit_append($1,'tester','test.action','obj-3','{}'::jsonb)", ta
+    )
+    with pytest.raises(asyncpg.PostgresError, match="append-only"):
+        await conn.execute("UPDATE audit_log SET actor='mallory' WHERE tenant_id=$1", ta)
+    with pytest.raises(asyncpg.PostgresError):
+        await conn.execute("DELETE FROM audit_log WHERE tenant_id=$1", ta)
+    # Direct INSERT bypassing audit_append must be denied for app role.
+    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+        await conn.execute(
+            "INSERT INTO audit_log (tenant_id, actor, action, object_ref, payload_hash, prev_hash, chain_hash) "
+            "VALUES ($1,'x','y','z','h','h','h')", ta
+        )
+
+
+@pytest.mark.asyncio
+async def test_audit_tenant_mismatch_rejected(conn, tenants):
+    ta, tb = tenants
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", ta)
+    with pytest.raises(asyncpg.PostgresError, match="tenant context mismatch"):
+        await conn.fetchval(
+            "SELECT audit_append($1,'tester','test.action','obj','{}'::jsonb)", tb
+        )
+
+
+@pytest.mark.asyncio
+async def test_outbox_claim_and_publish(conn, tenants):
+    ta, _ = tenants
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", ta)
+    await conn.execute(
+        "INSERT INTO outbox_events (tenant_id, event_type, payload) VALUES ($1,'scoring.request','{}'::jsonb)",
+        ta,
+    )
+    # claim_batch is SECURITY DEFINER — callable without tenant GUC.
+    claimed = await conn.fetch("SELECT * FROM outbox_claim_batch(10)")
+    ours = [r for r in claimed if str(r["tenant_id"]) == ta]
+    assert len(ours) == 1
+    assert ours[0]["attempts"] == 1
+    # Second claim skips already-attempted rows only if attempts<10 — still claimable.
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", ta)
+    await conn.execute(
+        "UPDATE outbox_events SET published_at = now() WHERE id = $1", ours[0]["id"]
+    )
+    remaining = await conn.fetchval(
+        "SELECT count(*) FROM outbox_events WHERE id = $1 AND published_at IS NULL",
+        ours[0]["id"],
+    )
+    assert remaining == 0

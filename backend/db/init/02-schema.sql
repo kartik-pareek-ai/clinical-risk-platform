@@ -163,8 +163,15 @@ END $$;
 -- dedicated SECURITY DEFINER function so app cannot forge chain hashes.
 GRANT USAGE ON SCHEMA public TO app, audit_writer, phi_reader;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app, audit_writer, phi_reader;
 GRANT SELECT ON audit_log, audit_seals TO app;
 GRANT SELECT ON phi_vault TO phi_reader;
+
+-- Future tables/sequences created by the bootstrap role inherit grants.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO app, audit_writer, phi_reader;
 
 -- audit_writer may only INSERT into audit_log/audit_seals.
 REVOKE ALL ON audit_log, audit_seals FROM PUBLIC;

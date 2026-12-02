@@ -47,8 +47,10 @@ class Settings(BaseSettings):
     onnx_readmission_model_path: str = ""
 
     kms_provider: str = "local"  # local | aws | azure
-    local_kek: str = ""
+    local_kek: str = ""           # "2:material" sets current KEK version 2
+    local_kek_ring: str = ""      # "1:oldkey,2:olderkey" retained for decrypt
     phi_token_secret: str = ""   # HMAC secret for patient tokens — REQUIRED in prod
+    work_envelope_secret: str = ""  # HMAC key signing Redis work envelopes — REQUIRED in prod
     aws_kms_key_id: str = ""
     aws_region: str = ""
     azure_key_vault_url: str = ""

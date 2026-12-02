@@ -13,7 +13,6 @@ from typing import Any
 
 import asyncpg
 
-from app.db.redis_client import get_redis
 from app.fhir.validator import ValidatedResource
 from app.security import audit as audit_mod
 from app.security import kms as kms_mod
@@ -90,11 +89,22 @@ async def store_phi_payload(
     )
 
 
-async def enqueue_scoring(tenant_id: str, event: dict[str, Any]) -> str:
-    r = get_redis()
-    return await r.xadd(
-        stream_name(tenant_id), {"event": json.dumps(event)}, maxlen=100000
+async def write_outbox(
+    conn: asyncpg.Connection,
+    tenant_id: str,
+    event_type: str,
+    payload: dict[str, Any],
+) -> int:
+    """Insert an outbox row inside the caller's transaction — the event is
+    durably committed atomically with the clinical state it describes."""
+    row_id = await conn.fetchval(
+        """
+        INSERT INTO outbox_events (tenant_id, event_type, payload)
+        VALUES ($1,$2,$3::jsonb) RETURNING id
+        """,
+        tenant_id, event_type, json.dumps(payload),
     )
+    return row_id
 
 
 async def audit_event(

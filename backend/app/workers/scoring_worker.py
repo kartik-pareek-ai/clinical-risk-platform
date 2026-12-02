@@ -17,6 +17,7 @@ from app.db.pool import create_pool, close_pool, tenant_conn
 from app.db.redis_client import create_redis, close_redis, get_redis
 from app.sas.base import feature_hash
 from app.sas.factory import get_scoring_adapter
+from app.security import envelope as envelope_mod
 from app.services.ingest import dlq_name, stream_name
 from app.security import audit as audit_mod
 
@@ -63,6 +64,11 @@ async def run_forever() -> None:
     await create_redis(settings)
     adapter = get_scoring_adapter(settings)
     r = get_redis()
+    work_secret = settings.work_envelope_secret
+    if settings.is_production and not work_secret:
+        raise RuntimeError("WORK_ENVELOPE_SECRET required in production")
+    if not work_secret:
+        work_secret = "dev-envelope-secret"
 
     # Ensure consumer groups exist for every tenant stream lazily.
     log.info("scoring worker started (adapter=%s)", settings.scoring_adapter)
@@ -96,7 +102,10 @@ async def run_forever() -> None:
                     for mid, fields in entries:
                         ids.append(mid)
                         try:
-                            event = json.loads(fields.get("event", "{}"))
+                            envelope = json.loads(fields.get("event", "{}"))
+                            if not envelope_mod.verify_envelope(work_secret, envelope):
+                                raise ValueError("invalid work-envelope signature")
+                            event = envelope["payload"]
                             event_features = event.get("features") or {}
                             event_id = event.get("event_id", mid)
                             for tok in event.get("patient_tokens", []):
@@ -105,7 +114,7 @@ async def run_forever() -> None:
                                     batch.append(
                                         (tok, {"features": feats, "event_id": event_id})
                                     )
-                        except (json.JSONDecodeError, KeyError) as exc:
+                        except (json.JSONDecodeError, KeyError, ValueError) as exc:
                             await _dlq(tenant_id, mid, str(fields), str(exc))
                             await r.xack(stream, GROUP, mid)
 

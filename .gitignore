@@ -31,5 +31,8 @@ Thumbs.db
 *.onnx
 sas/logs/
 
+# Dev OIDC keys (never commit private material)
+backend/keys/
+
 # Logs
 *.log

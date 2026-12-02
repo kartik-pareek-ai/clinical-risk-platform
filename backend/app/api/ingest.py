@@ -81,7 +81,29 @@ async def ingest_bundle(
         tok: build_feature_vector(obs) for tok, obs in obs_by_patient.items()
     }
 
+    # De-identified, HMAC-signed work envelope — committed to the outbox in
+    # the SAME transaction as the clinical state, then relayed to Redis.
+    from app.security import envelope as envelope_mod
+
+    work_secret = settings.work_envelope_secret
+    if settings.is_production and not work_secret:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "WORK_ENVELOPE_SECRET not configured")
+    if not work_secret:
+        work_secret = "dev-envelope-secret"
+
     event_id = uuid.uuid4().hex
+    scoring_event = {
+        "event_id": event_id,
+        "patient_tokens": sorted(set(patient_map.values())),
+        "features": features_map,
+        "resource_types": sorted({r.resource_type for r in resources}),
+    }
+    signed = envelope_mod.sign_envelope(work_secret, scoring_event)
+    outbox_payload = {
+        "stream": ingest_svc.stream_name(principal.tenant_id),
+        "envelope": signed,
+    }
+
     async with tenant_conn(principal.tenant_id) as conn:
         counts = await ingest_svc.persist_bundle(
             conn, settings, principal.tenant_id, principal.sub, resources, patient_map
@@ -97,17 +119,11 @@ async def ingest_bundle(
             conn, principal.tenant_id, principal.sub, "fhir.ingest", event_id,
             {"bundle_type": bundle.get("type"), "resources": len(resources), **counts},
         )
-
-    # Enqueue de-identified scoring work.
-    await ingest_svc.enqueue_scoring(
-        principal.tenant_id,
-        {
-            "event_id": event_id,
-            "patient_tokens": sorted(set(patient_map.values())),
-            "features": features_map,
-            "resource_types": sorted({r.resource_type for r in resources}),
-        },
-    )
+        # Transactional outbox — the queue event cannot be lost between
+        # commit and publish.
+        await ingest_svc.write_outbox(
+            conn, principal.tenant_id, "scoring.request", outbox_payload
+        )
 
     return {
         "event_id": event_id,
