@@ -5,10 +5,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /srv
 
-COPY requirements.txt .
+# Build context is the repository root so model artifacts ship in-image.
+COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app ./app
+COPY backend/app ./app
+COPY models ./models
+
+ENV ONNX_SEPSIS_MODEL_PATH=/models/sepsis_tier_a.onnx \
+    SCORE_AUDIT_LOG_PATH=/srv/logs/scoring_audit.jsonl
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,15 +1,24 @@
+from typing import Any
+
 from fastapi import APIRouter
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+async def health() -> dict[str, Any]:
+    from app.config import get_settings
+    from app.sas.tier_a import TierAScorer
+
+    settings = get_settings()
+    # Availability is a path check — the ONNX session stays lazy.
+    scorer = TierAScorer(settings.onnx_sepsis_model_path)
+    tier_a = "available" if scorer.available else "unavailable"
+    return {"status": "ok", "scoring": {"tier_a": tier_a}}
 
 
 @router.get("/health/ready")
-async def ready() -> dict[str, str]:
+async def ready() -> dict[str, Any]:
     from fastapi import HTTPException
 
     from app.db.pool import get_pool

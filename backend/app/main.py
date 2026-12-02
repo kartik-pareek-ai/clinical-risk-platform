@@ -7,6 +7,7 @@ from app.api import audit as audit_routes
 from app.api import health as health_routes
 from app.api import ingest as ingest_routes
 from app.api import risk as risk_routes
+from app.api import score as score_routes
 from app.config import get_settings
 from app.security.logscrub import install as install_log_scrubber
 from app.db.pool import close_pool, create_pool
@@ -44,3 +45,4 @@ app.include_router(health_routes.router)
 app.include_router(ingest_routes.router, prefix="/api/v1", tags=["ingest"])
 app.include_router(risk_routes.router, prefix="/api/v1", tags=["risk"])
 app.include_router(audit_routes.router, prefix="/api/v1", tags=["audit"])
+app.include_router(score_routes.router, prefix="/api/v1", tags=["scoring"])
