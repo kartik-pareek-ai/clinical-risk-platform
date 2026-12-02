@@ -87,6 +87,39 @@ docker compose logs -f worker
 curl http://localhost:8000/api/v1/risk -H "Authorization: Bearer $TOKEN"
 ```
 
+## Model artifact prerequisite (Tier-A scoring)
+
+`models/sepsis_tier_a.onnx` is **gitignored by policy** — model binaries
+are produced by the model factory (SAS Model Manager) or the local
+baseline trainer, never committed. Before `docker compose build`,
+generate it once:
+
+```bash
+cd models
+python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # Windows
+.venv/Scripts/python export_onnx.py        # writes sepsis_tier_a.onnx
+```
+
+The Dockerfile copies only `models/*.onnx` into the image at `/models/`.
+**Generate the artifact before the first `docker compose build`** — if
+you already built without it, rebuild after generating:
+`docker compose build api worker && docker compose up -d`.
+
+Without the artifact the API still starts — `/health` reports
+`scoring.tier_a: "unavailable"` and `/api/v1/score` returns 503 rather
+than scoring on missing data.
+
+To use a SAS-exported artifact instead, the ONNX graph must have **exactly
+one input**: a float32 tensor of shape `[N, 4]` with columns in the order
+`["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]` (dmcas_scoreinputs.json).
+Four separate scalar inputs fail at scoring time — the scorer feeds only
+the first graph input. The outputs must include a `[N, 2]` probability
+matrix where column 1 is P(SEPSIS_ONSET=1); alternatively, if the graph
+has exactly one output, that output may hold a single value per request
+row. A graph whose outputs are only separate scalars fails at scoring
+time. A 6-feature export is incompatible with scoring. Drop the Viya
+`.onnx` at `models/sepsis_tier_a.onnx` before building.
+
 ## Switching scoring adapters
 
 | `SCORING_ADAPTER` | Behavior |

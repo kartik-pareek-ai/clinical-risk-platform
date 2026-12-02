@@ -1,0 +1,39 @@
+# Version control / VCS
+.git
+.github
+.gitignore
+
+# Python caches & envs
+**/__pycache__
+**/*.pyc
+**/.venv
+**/venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.coverage
+htmlcov
+
+# Node
+**/node_modules
+**/dist
+**/.vite
+
+# Local env & secrets
+.env
+.env.*
+!.env.example
+
+# Logs & runtime artifacts
+**/*.log
+logs/
+
+# Docs not needed at runtime
+docs/
+infra/
+*.md
+!README.md
+
+# SAS scripts are not needed inside the API image
+sas/
+scripts/

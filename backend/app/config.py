@@ -43,8 +43,10 @@ class Settings(BaseSettings):
     sas_breaker_failure_threshold: int = 5
     sas_breaker_reset_timeout_s: int = 30
 
-    onnx_sepsis_model_path: str = "/models/sepsis_champion.onnx"
+    onnx_sepsis_model_path: str = "/models/sepsis_tier_a.onnx"
     onnx_readmission_model_path: str = ""
+    tier_a_alert_threshold: float = 0.5
+    score_audit_log_path: str = "logs/scoring_audit.jsonl"
 
     kms_provider: str = "local"  # local | aws | azure
     local_kek: str = ""           # "2:material" sets current KEK version 2
