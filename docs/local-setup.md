@@ -101,10 +101,18 @@ python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # Window
 ```
 
 The Dockerfile copies only `models/*.onnx` into the image at `/models/`.
+**Generate the artifact before the first `docker compose build`** — if
+you already built without it, rebuild after generating:
+`docker compose build api worker && docker compose up -d`.
+
 Without the artifact the API still starts — `/health` reports
 `scoring.tier_a: "unavailable"` and `/api/v1/score` returns 503 rather
-than scoring on missing data. To use the SAS-exported artifact instead,
-drop the Viya `.onnx` at `models/sepsis_tier_a.onnx` before building.
+than scoring on missing data.
+
+To use a SAS-exported artifact instead, the ONNX **must expose exactly
+the 4-float32 input contract** `["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]`
+(dmcas_scoreinputs.json) — a 6-feature export will not load. Drop the
+Viya `.onnx` at `models/sepsis_tier_a.onnx` before building.
 
 ## Switching scoring adapters
 

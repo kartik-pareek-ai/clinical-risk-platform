@@ -3,10 +3,15 @@
   Run in SAS Studio after the model is registered in Model Manager.
 
   Produces an ONNX artifact + a JSON sidecar listing input feature
-  names/order — the scoring worker requires this exact contract:
-    inputs : ["heart_rate","respiratory_rate","systolic_bp",
-              "temperature","spo2","wbc"]  (float32, batch dim)
-    outputs: ["score"]  (float32 probability 0..1)
+  names/order — the Tier-A scorer requires this exact contract
+  (dmcas_scoreinputs.json, confirmed from the Model Manager export):
+    inputs : ["SPO2","SYSTOLIC_BP","TEMPERATURE","WBC"]
+             (float32, batch dim — exactly 4 features, order matters)
+    outputs: P_SEPSIS_ONSET0, P_SEPSIS_ONSET1, EM_EVENTPROBABILITY,
+             EM_PROBABILITY, I_SEPSIS_ONSET, EM_CLASSIFICATION
+  Fallback priors when vitals are incomplete: 0.974 / 0.026.
+  NOTE: train/publish ONLY these 4 vitals — a 6-feature export will not
+  load into TierAScorer (input width mismatch).
 ====================================================================*/
 
 /* SAS Model Manager ONNX export is performed via the Models UI or the
@@ -20,13 +25,12 @@
    POST {viya}/modelRepository/models/{modelId}/export
    body: {"exportType":"ONNX","destination":{"uri":"/files/exports"}} */
 
-/* After download, place artifacts on the scoring worker volume:
-     /models/sepsis_champion.onnx
-   and set ONNX_SEPSIS_MODEL_PATH=/models/sepsis_champion.onnx
-   SCORING_ADAPTER=onnx
+/* After download, place the artifact at models/sepsis_tier_a.onnx in
+   the repo (gitignored) BEFORE `docker compose build` — the Dockerfile
+   ships only models/*.onnx into the image at /models/.
 
-   Verify feature order in metadata.json matches _FEATURE_ORDER in
-   backend/app/sas/onnx_runtime.py — reorder there if the export differs. */
+   The scorer input contract is exactly 4 float32 features in the order
+   above — verify metadata.json matches before building. */
 
 %put NOTE: Export the champion via Model Manager UI (Models → Export → ONNX).;
 %put NOTE: Mount the artifact at ONNX_SEPSIS_MODEL_PATH on the worker.;
