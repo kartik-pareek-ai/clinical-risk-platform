@@ -15,7 +15,8 @@ LOINC_MAP = {
     "9279-1": "respiratory_rate",  # Respiratory rate
     "8480-6": "systolic_bp",       # Systolic BP
     "8310-5": "temperature",       # Body temperature
-    "59408-5": "spo2",             # SpO2
+    "59408-5": "spo2",             # SpO2 (pulse oximetry)
+    "2708-6": "spo2",              # O2 saturation, arterial blood
     "6690-2": "wbc",               # WBC count
     "718-7": "hemoglobin",
     "2160-0": "creatinine",

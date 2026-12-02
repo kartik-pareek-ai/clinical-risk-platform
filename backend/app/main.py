@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api import audit as audit_routes
+from app.api import fhir_score as fhir_score_routes
 from app.api import health as health_routes
 from app.api import ingest as ingest_routes
 from app.api import risk as risk_routes
@@ -46,3 +47,4 @@ app.include_router(ingest_routes.router, prefix="/api/v1", tags=["ingest"])
 app.include_router(risk_routes.router, prefix="/api/v1", tags=["risk"])
 app.include_router(audit_routes.router, prefix="/api/v1", tags=["audit"])
 app.include_router(score_routes.router, prefix="/api/v1", tags=["scoring"])
+app.include_router(fhir_score_routes.router, prefix="/api/v1", tags=["scoring"])

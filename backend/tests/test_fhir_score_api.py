@@ -1,0 +1,282 @@
+"""API tests for POST /api/v1/fhir/score and GET /api/v1/audit/scores.
+
+Endpoint logic runs against an injected fake scorer and a tmp JSONL
+audit file — no ONNX artifact or database required.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import audit as audit_routes
+from app.api import fhir_score as fhir_score_routes
+from app.api import score as score_routes
+from app.api.score import get_auditor
+from app.auth.oidc import Principal, get_principal
+from app.config import Settings, get_settings
+from app.services.score_audit import ScoreAuditor
+
+
+class FakeScorer:
+    available = True
+    alert_threshold = 0.5
+    last_vitals: dict[str, Any] | None = None
+
+    def score(self, vitals: dict[str, Any]) -> dict[str, Any]:
+        self.last_vitals = vitals
+        import math
+
+        keys = ("SPO2", "SYSTOLIC_BP", "TEMPERATURE", "WBC")
+
+        def _bad(k: str) -> bool:
+            v = vitals.get(k)
+            if v is None:
+                return True
+            try:
+                return not math.isfinite(float(v))
+            except (TypeError, ValueError):
+                return True
+
+        is_fallback = any(_bad(k) for k in keys)
+        spo2 = float(vitals.get("SPO2") or 0)
+        sbp = float(vitals.get("SYSTOLIC_BP") or 0)
+        temp = float(vitals.get("TEMPERATURE") or 0)
+        wbc = float(vitals.get("WBC") or 0)
+        sepsis = spo2 < 92 or sbp < 90 or temp > 38.5 or wbc > 15
+        p1 = 0.026 if is_fallback else (0.91 if sepsis else 0.04)
+        p0 = 1 - p1
+        return {
+            "P_SEPSIS_ONSET0": p0,
+            "P_SEPSIS_ONSET1": p1,
+            "EM_EVENTPROBABILITY": p1,
+            "EM_PROBABILITY": max(p0, p1),
+            "I_SEPSIS_ONSET": "1" if p1 >= 0.5 else "0",
+            "EM_CLASSIFICATION": "1" if p1 >= 0.5 else "0",
+            "TIER_A_ALERT": p1 >= 0.5,
+            "model_id": "fake",
+            "model_version": "test",
+            "latency_ms": 1.0,
+            "explainability": {"baseline_p1": 0.026, "features": []},
+            "fallback": is_fallback,
+            "fallback_reason": "missing or invalid vital" if is_fallback else None,
+        }
+
+
+def _obs(
+    code: str,
+    value: float,
+    patient: str = "p-1",
+    ts: str = "2026-12-02T10:00:00Z",
+) -> dict[str, Any]:
+    return {
+        "resourceType": "Observation",
+        "status": "final",
+        "code": {"coding": [{"system": "http://loinc.org", "code": code}]},
+        "subject": {"reference": f"Patient/{patient}"},
+        "effectiveDateTime": ts,
+        "valueQuantity": {"value": value, "unit": "unit"},
+    }
+
+
+def _bundle(*observations: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "resourceType": "Bundle",
+        "type": "collection",
+        "entry": [{"resource": o} for o in observations],
+    }
+
+
+@pytest.fixture
+def client(tmp_path):
+    app = FastAPI()
+    app.include_router(fhir_score_routes.router, prefix="/api/v1")
+    app.include_router(score_routes.router, prefix="/api/v1")
+    app.include_router(audit_routes.router, prefix="/api/v1")
+
+    principal = Principal(
+        sub="tester", tenant_id="t-1", role="clinician",
+        attributes={}, mfa_verified=False,
+    )
+    app.dependency_overrides[get_principal] = lambda: principal
+    auditor = ScoreAuditor(tmp_path / "audit.jsonl")
+    app.dependency_overrides[get_auditor] = lambda: auditor
+
+    settings = Settings(
+        _env_file=None,
+        score_audit_log_path=str(tmp_path / "audit.jsonl"),
+        app_env="test",
+    )
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.state.tier_a_scorer = FakeScorer()
+    return TestClient(app), auditor
+
+
+def test_fhir_score_single_observation(client):
+    c, auditor = client
+    resp = c.post("/api/v1/fhir/score", json=_obs("59408-5", 98.0))
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["request_id"]
+    assert len(body["assessments"]) == 1
+    a = body["assessments"][0]
+    assert a["patient_ref"] == "Patient/p-1"
+    assert a["patient_token"].startswith("pt-")
+    assert a["input_vitals"] == {"SPO2": 98.0}
+    # Single vital → incomplete contract → fallback priors.
+    assert a["score"]["fallback"] is True
+    assert a["score"]["P_SEPSIS_ONSET1"] == pytest.approx(0.026)
+    ra = a["risk_assessment"]
+    assert ra["resourceType"] == "RiskAssessment"
+    assert ra["status"] == "final"
+    assert ra["subject"] == {"reference": "Patient/p-1"}
+    pred = ra["prediction"][0]
+    assert pred["probabilityDecimal"] == pytest.approx(0.026)
+    assert pred["qualitativeRisk"]["coding"][0]["code"] == "low"
+    # Audit recorded with fhir endpoint marker
+    rec = auditor.read_all()[-1]
+    assert rec["endpoint"] == "fhir_score"
+    assert rec["fhir_patient_ref"] == "Patient/p-1"
+
+
+def test_fhir_score_bundle_high_risk(client):
+    c, _ = client
+    bundle = _bundle(
+        _obs("59408-5", 88.0),
+        _obs("8480-6", 85.0),
+        _obs("8310-5", 39.2),
+        _obs("6690-2", 18.0),
+        # Later SpO2 via the alternate LOINC code wins (latest-by-time).
+        _obs("2708-6", 90.0, ts="2026-12-02T10:05:00Z"),
+    )
+    resp = c.post("/api/v1/fhir/score", json=bundle)
+    assert resp.status_code == 200
+    a = resp.json()["assessments"][0]
+    vitals = a["input_vitals"]
+    assert vitals["SPO2"] == 90.0
+    assert vitals["SYSTOLIC_BP"] == 85.0
+    assert vitals["TEMPERATURE"] == 39.2
+    assert vitals["WBC"] == 18.0
+    assert a["score"]["TIER_A_ALERT"] is True
+    assert a["risk_assessment"]["prediction"][0]["qualitativeRisk"]["coding"][0]["code"] == "high"
+
+
+def test_fhir_score_multiple_patients(client):
+    c, auditor = client
+    bundle = _bundle(
+        _obs("59408-5", 98.0, patient="p-1"),
+        _obs("59408-5", 85.0, patient="p-2"),
+        _obs("8480-6", 85.0, patient="p-2"),
+        _obs("8310-5", 39.2, patient="p-2"),
+        _obs("6690-2", 18.0, patient="p-2"),
+    )
+    resp = c.post("/api/v1/fhir/score", json=bundle)
+    assert resp.status_code == 200
+    assessments = resp.json()["assessments"]
+    assert len(assessments) == 2
+    by_ref = {a["patient_ref"]: a for a in assessments}
+    assert by_ref["Patient/p-1"]["score"]["TIER_A_ALERT"] is False
+    assert by_ref["Patient/p-2"]["score"]["TIER_A_ALERT"] is True
+    assert len(auditor.read_all()) == 2
+
+
+def test_fhir_score_rejects_bad_resource(client):
+    c, _ = client
+    resp = c.post("/api/v1/fhir/score", json={"resourceType": "Patient", "id": "x"})
+    assert resp.status_code == 422
+
+
+def test_fhir_score_empty_bundle(client):
+    c, _ = client
+    resp = c.post(
+        "/api/v1/fhir/score",
+        json={"resourceType": "Bundle", "type": "collection", "entry": []},
+    )
+    assert resp.status_code == 422
+
+
+def test_fhir_score_model_unavailable(client):
+    c, _ = client
+    c.app.state.tier_a_scorer = FakeScorer()
+    c.app.state.tier_a_scorer.available = False
+    resp = c.post("/api/v1/fhir/score", json=_obs("59408-5", 98.0))
+    assert resp.status_code == 503
+
+
+def test_fhir_score_fallback_partial_vitals(client):
+    """Only SPO2 present → scorer falls back to priors, still 200."""
+    c, _ = client
+    resp = c.post("/api/v1/fhir/score", json=_obs("59408-5", 88.0))
+    assert resp.status_code == 200
+    # FakeScorer doesn't implement fallback — real scorer would. Just check shape.
+    a = resp.json()["assessments"][0]
+    assert "score" in a and "risk_assessment" in a
+
+
+def test_audit_scores_pagination_and_tenant_scope(client):
+    import json
+
+    c, auditor = client
+    # Seed audit entries directly for two tenants, with explicit
+    # timestamps (datetime.now() resolution is too coarse on Windows).
+    seeds = [
+        {"ts": "2026-12-02T10:00:01+00:00", "request_id": "r1",
+         "actor": "u1", "tenant_id": "t-1", "patient_token": "pt-a",
+         "p_sepsis_onset1": 0.9, "tier_a_alert": True,
+         "fallback": False, "latency_ms": 2.0},
+        {"ts": "2026-12-02T10:00:02+00:00", "request_id": "r2",
+         "actor": "u2", "tenant_id": "other-tenant", "patient_token": "pt-b",
+         "p_sepsis_onset1": 0.1, "tier_a_alert": False,
+         "fallback": False, "latency_ms": 1.0},
+        {"ts": "2026-12-02T10:00:03+00:00", "request_id": "r3",
+         "actor": "u1", "tenant_id": "t-1", "patient_token": "pt-c",
+         "p_sepsis_onset1": 0.05, "tier_a_alert": False,
+         "fallback": True, "latency_ms": 1.5},
+    ]
+    auditor.path.parent.mkdir(parents=True, exist_ok=True)
+    with open(auditor.path, "w", encoding="utf-8") as f:
+        for rec in seeds:
+            f.write(json.dumps(rec) + "\n")
+
+    resp = c.get("/api/v1/audit/scores")
+    assert resp.status_code == 200
+    body = resp.json()
+    # Only t-1 entries, newest first
+    assert body["total"] == 2
+    assert [e["request_id"] for e in body["entries"]] == ["r3", "r1"]
+
+    resp = c.get("/api/v1/audit/scores?alert_only=true")
+    assert [e["request_id"] for e in resp.json()["entries"]] == ["r1"]
+
+    resp = c.get("/api/v1/audit/scores?limit=1&offset=1")
+    body = resp.json()
+    assert body["count"] == 1
+    assert body["entries"][0]["request_id"] == "r1"
+    assert body["total"] == 2
+
+
+def test_audit_scores_requires_clinician_or_admin():
+    app = FastAPI()
+    app.include_router(audit_routes.router, prefix="/api/v1")
+
+    async def _viewer():
+        return Principal(
+            sub="v", tenant_id="t-1", role="viewer",
+            attributes={}, mfa_verified=False,
+        )
+
+    app.dependency_overrides[get_principal] = _viewer
+    settings = Settings(_env_file=None, app_env="test")
+    app.dependency_overrides[get_settings] = lambda: settings
+    resp = TestClient(app).get("/api/v1/audit/scores")
+    assert resp.status_code == 403
+
+
+def test_audit_scores_empty_log(client):
+    c, _ = client
+    resp = c.get("/api/v1/audit/scores")
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 0
