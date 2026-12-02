@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -26,10 +27,26 @@ class ViyaRestAdapter:
     def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None):
         self.settings = settings
         self.model_id = "viya-cas-scoring"
+        self._validate_base_url()
         self._client = client or httpx.AsyncClient(
             base_url=settings.sas_viya_base_url,
             headers={"Authorization": f"Bearer {settings.sas_viya_user_token}"},
             timeout=settings.sas_call_timeout_ms / 1000,
+        )
+
+    def _validate_base_url(self) -> None:
+        """Never send the bearer token over cleartext. HTTPS is required in
+        production; http:// is allowed only for loopback hosts (local mock)."""
+        parsed = urlparse(self.settings.sas_viya_base_url)
+        if parsed.scheme == "https":
+            return
+        if parsed.scheme == "http" and parsed.hostname in {
+            "localhost", "127.0.0.1", "::1", "viya-mock",
+        }:
+            return
+        raise RuntimeError(
+            "SAS_VIYA_BASE_URL must use https://; http:// is only "
+            "permitted for loopback/mock hosts"
         )
 
     def _cas_url(self, action_set: str, action: str) -> str:

@@ -65,3 +65,22 @@ async def test_model_repository_listing():
     assert resp.status_code == 200
     models = resp.json()["models"]
     assert any(m["task"] == "sepsis_early_warning" for m in models)
+
+
+def test_rejects_cleartext_non_loopback_base_url():
+    settings = Settings(
+        sas_viya_base_url="http://sas.internal.example.com",
+        sas_viya_user_token="t",
+    )
+    with pytest.raises(RuntimeError, match="https://"):
+        ViyaRestAdapter(settings)
+
+
+@pytest.mark.asyncio
+async def test_allows_https_base_url():
+    settings = Settings(
+        sas_viya_base_url="https://od-learner.example.com",
+        sas_viya_user_token="t",
+    )
+    adapter = ViyaRestAdapter(settings)
+    await adapter.aclose()
