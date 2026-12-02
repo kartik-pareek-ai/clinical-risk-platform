@@ -22,6 +22,7 @@ CREATE POLICY tenant_isolation ON outbox_events
     USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
 
 GRANT SELECT, INSERT, UPDATE ON outbox_events TO app;
+GRANT USAGE, SELECT ON SEQUENCE outbox_events_id_seq TO app;
 
 -- Idempotent publish claim: relay marks rows atomically.
 -- SECURITY DEFINER (owner = bootstrap superuser) so the cross-tenant
