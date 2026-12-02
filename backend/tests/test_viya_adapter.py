@@ -98,6 +98,22 @@ async def test_allows_cleartext_mock_host_in_dev():
     await adapter.aclose()
 
 
+@pytest.mark.parametrize("bad_path", [
+    "http://evil.example.com/cas",
+    "//evil.example.com/cas",
+    "cas-shared-default-http/",
+    "ftp://x/y",
+])
+def test_rejects_non_relative_cas_path(bad_path):
+    settings = Settings(
+        sas_viya_base_url="https://viya.example.com",
+        sas_viya_user_token="t",
+        sas_cas_http_path=bad_path,
+    )
+    with pytest.raises(RuntimeError, match="server-relative"):
+        ViyaRestAdapter(settings)
+
+
 @pytest.mark.asyncio
 async def test_allows_https_base_url():
     settings = Settings(

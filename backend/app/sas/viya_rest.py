@@ -28,6 +28,7 @@ class ViyaRestAdapter:
         self.settings = settings
         self.model_id = "viya-cas-scoring"
         self._validate_base_url()
+        self._validate_paths()
         self._client = client or httpx.AsyncClient(
             base_url=settings.sas_viya_base_url,
             headers={"Authorization": f"Bearer {settings.sas_viya_user_token}"},
@@ -55,6 +56,20 @@ class ViyaRestAdapter:
             "SAS_VIYA_BASE_URL must use https:// in production; "
             "http:// is only permitted for loopback hosts"
         )
+
+    def _validate_paths(self) -> None:
+        """CAS/Model-Repository paths are appended to base_url. An
+        absolute or network-path value would escape base_url and send
+        the bearer token to an arbitrary host — reject anything that
+        is not a server-relative path."""
+        for attr in ("sas_cas_http_path", "sas_model_repository_path"):
+            value = getattr(self.settings, attr)
+            parsed = urlparse(value)
+            if parsed.scheme or parsed.netloc or not value.startswith("/"):
+                raise RuntimeError(
+                    f"{attr.upper()} must be a server-relative path "
+                    "starting with '/' (no scheme or host)"
+                )
 
     def _cas_url(self, action_set: str, action: str) -> str:
         return (
