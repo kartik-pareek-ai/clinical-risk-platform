@@ -211,3 +211,17 @@ def test_fallback_result_shape_complete():
     assert result["model_version"]
     assert "explainability" in result
     assert result["TIER_A_ALERT"] is False
+
+
+def test_real_scorer_oversized_int_falls_back():
+    """JSON ints beyond float range raise OverflowError on float() —
+    must be treated as invalid input, not a 500."""
+    from app.sas.tier_a import TierAScorer
+
+    scorer = TierAScorer(model_path="/nonexistent/model.onnx")
+    result = scorer.score({
+        "SPO2": 10**400, "SYSTOLIC_BP": 120,
+        "TEMPERATURE": 37.0, "WBC": 8.0,
+    })
+    assert result["fallback"] is True
+    assert "SPO2" in result["fallback_reason"]

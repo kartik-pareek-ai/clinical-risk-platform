@@ -99,7 +99,8 @@ class TierAScorer:
                 return None, f"missing {name}"
             try:
                 f = float(v)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                # OverflowError: JSON ints beyond float range (e.g. 10**400)
                 return None, f"non-numeric {name}={v!r}"
             if not math.isfinite(f):
                 return None, f"non-finite {name}={v!r}"

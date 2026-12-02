@@ -9,6 +9,7 @@ EHR integration or the clinical dashboard's manual-entry form).
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from typing import Any
 
@@ -33,16 +34,25 @@ _KEY_ALIASES = {
 }
 
 
+_SCORER_LOCK = threading.Lock()
+
+
 def get_scorer(request: Request) -> TierAScorer:
     scorer = getattr(request.app.state, "tier_a_scorer", None)
-    if scorer is None:
-        settings = get_settings()
-        scorer = TierAScorer(
-            settings.onnx_sepsis_model_path,
-            alert_threshold=settings.tier_a_alert_threshold,
-        )
-        request.app.state.tier_a_scorer = scorer
-    return scorer
+    if scorer is not None:
+        return scorer
+    # Double-checked locking: concurrent first requests must not each
+    # construct their own TierAScorer/session.
+    with _SCORER_LOCK:
+        scorer = getattr(request.app.state, "tier_a_scorer", None)
+        if scorer is None:
+            settings = get_settings()
+            scorer = TierAScorer(
+                settings.onnx_sepsis_model_path,
+                alert_threshold=settings.tier_a_alert_threshold,
+            )
+            request.app.state.tier_a_scorer = scorer
+        return scorer
 
 
 def get_auditor(settings: Settings = Depends(get_settings)) -> ScoreAuditor:
