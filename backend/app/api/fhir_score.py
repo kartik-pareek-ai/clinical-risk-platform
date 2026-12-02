@@ -125,6 +125,55 @@ def _canonical(resource: dict[str, Any]) -> str:
     return json.dumps(resource, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _local_refs(node: Any) -> list[str]:
+    """Collect ``#fragment`` reference values anywhere inside a resource."""
+    refs: list[str] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "reference" and isinstance(value, str) and value.startswith("#"):
+                refs.append(value)
+            else:
+                refs.extend(_local_refs(value))
+    elif isinstance(node, list):
+        for item in node:
+            refs.extend(_local_refs(item))
+    return refs
+
+
+def _contained_closure(obs: dict[str, Any], frag_id: str) -> list[dict[str, Any]]:
+    """The subject Patient plus its transitive ``#``-dependencies from
+    THIS Observation's ``contained`` array.
+
+    FHIR contained references are container-local: resources are only
+    ever drawn from a single source container, so local ids can never
+    collide across Observations. Resources referenced solely by
+    discarded Observation fields (e.g. ``performer``) are excluded —
+    FHIR dom-3 forbids unreferenced contained resources.
+    """
+    by_id: dict[str, dict[str, Any]] = {}
+    for res in obs.get("contained") or []:
+        if isinstance(res, dict) and isinstance(res.get("id"), str):
+            by_id[res["id"]] = res
+    seed = by_id.get(frag_id)
+    if seed is None or seed.get("resourceType") != "Patient":
+        return []
+    included: dict[tuple[Any, Any], dict[str, Any]] = {}
+    queue = [seed]
+    while queue:
+        res = queue.pop()
+        key = (res.get("resourceType"), res.get("id"))
+        if key in included:
+            continue
+        included[key] = res
+        for ref in _local_refs(res):
+            dep = by_id.get(ref[1:])
+            if dep is not None:
+                dep_key = (dep.get("resourceType"), dep.get("id"))
+                if dep_key not in included:
+                    queue.append(dep)
+    return list(included.values())
+
+
 def _contained_identity(
     obs: dict[str, Any], patient: dict[str, Any], ref: str
 ) -> str:
@@ -306,15 +355,13 @@ async def fhir_score(
     groups: dict[str, dict[str, Any]] = {}
     for obs in observations:
         ident = _group_identity(obs)
+        # source_obs is the container that owns this group's "#frag"
+        # subject — contained resources are only ever resolved within
+        # a single FHIR container (their local id namespace).
         group = groups.setdefault(
-            ident["key"], {**ident, "observations": [], "contained_map": {}}
+            ident["key"], {**ident, "observations": [], "source_obs": obs}
         )
         group["observations"].append(obs)
-        # Collect every contained resource — a contained Patient can
-        # reference siblings ("#org") that must travel with it.
-        for res in obs.get("contained") or []:
-            if isinstance(res, dict):
-                group["contained_map"][(res.get("resourceType"), res.get("id"))] = res
 
     if not scorer.available:
         raise HTTPException(
@@ -330,10 +377,10 @@ async def fhir_score(
         obs_list = group["observations"]
         patient_ref = group["ref"]
         contained = (
-            list(group["contained_map"].values())
-            if patient_ref.startswith("#") and group["contained_map"]
+            _contained_closure(group["source_obs"], patient_ref[1:])
+            if patient_ref.startswith("#")
             else None
-        )
+        ) or None
         features = build_feature_vector(obs_list)
         vitals = {
             sas_name: features[lower_name]

@@ -383,6 +383,22 @@ def test_fhir_score_contained_sibling_dependency_carried(client):
     assert types == {"Patient", "Organization"}
 
 
+def test_fhir_score_unreferenced_contained_excluded(client):
+    """A Practitioner referenced only by the discarded Observation
+    'performer' field must NOT be copied into the RiskAssessment —
+    FHIR dom-3 forbids unreferenced contained resources."""
+    c, _ = client
+    obs = _contained_obs("p", "Smith", "59408-5", 98.0, identifier="MRN-7")
+    obs["performer"] = [{"reference": "#doc"}]
+    obs["contained"].append({
+        "resourceType": "Practitioner", "id": "doc", "name": [{"text": "Dr A"}],
+    })
+    resp = c.post("/api/v1/fhir/score", json=obs)
+    assert resp.status_code == 200
+    contained = resp.json()["assessments"][0]["risk_assessment"]["contained"]
+    assert [r["resourceType"] for r in contained] == ["Patient"]
+
+
 def test_fhir_score_rejects_bad_resource(client):
     c, _ = client
     resp = c.post("/api/v1/fhir/score", json={"resourceType": "Patient", "id": "x"})
