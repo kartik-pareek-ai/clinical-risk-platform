@@ -125,6 +125,30 @@ def _canonical(resource: dict[str, Any]) -> str:
     return json.dumps(resource, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _contained_identity(
+    obs: dict[str, Any], patient: dict[str, Any], ref: str
+) -> str:
+    """Identity for a contained (``#fragment``) patient.
+
+    A contained Patient's ``identifier`` is a trusted cross-resource
+    identity — the same identifier in different Observations is the same
+    real patient. Without one, the identity is scoped to the containing
+    Observation (its ``id``, or a content hash when absent) so two
+    different patients that happen to carry identical contained
+    resources can never merge.
+    """
+    for ident in patient.get("identifier") or []:
+        if isinstance(ident, dict):
+            value = ident.get("value")
+            if isinstance(value, str) and value:
+                system = ident.get("system") or ""
+                return f"patient-id:{system}:{value}"
+    container = obs.get("id")
+    if not isinstance(container, str) or not container:
+        container = hashlib.sha256(_canonical(obs).encode()).hexdigest()[:16]
+    return f"obs:{container}:{ref}"
+
+
 def _group_identity(obs: dict[str, Any]) -> dict[str, Any]:
     """Resolve one Observation's subject to a stable patient group.
 
@@ -139,17 +163,17 @@ def _group_identity(obs: dict[str, Any]) -> dict[str, Any]:
     - ``Patient/{id}``        → bare id (matches the ingest pipeline token)
     - absolute ``…/Patient/x`` → the FULL URL, so the same id on
       different FHIR bases yields different tokens
-    - ``#frag``               → sha256 of the contained Patient resource,
-      so two Observations containing different Patients that happen to
-      share a fragment id stay distinct, while identical contained
-      Patients still group together
+    - ``#frag``               → scoped to the containing Observation
+      (FHIR contained references are container-local), UNLESS the
+      contained Patient carries an ``identifier`` — a trusted
+      cross-resource identity that legitimately merges the same real
+      patient across Observations
     """
     ref = _subject_ref(obs)
     assert ref is not None  # subjectless rejected by caller
     if ref.startswith("#"):
         patient = _contained_patient(obs, ref)
-        digest = hashlib.sha256(_canonical(patient).encode()).hexdigest()
-        identity = f"contained:{digest}"
+        identity = _contained_identity(obs, patient, ref)
         return {"key": identity, "ref": ref, "contained": patient,
                 "identity": identity}
     if ref.startswith(("http://", "https://")):

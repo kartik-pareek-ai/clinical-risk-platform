@@ -240,15 +240,26 @@ def test_fhir_score_degf_temperature_converted(client):
     assert vitals["TEMPERATURE"] == pytest.approx(37.0, abs=0.01)
 
 
-def _contained_obs(patient_id: str, name: str, code: str, value: float) -> dict[str, Any]:
+def _contained_obs(
+    patient_id: str,
+    name: str,
+    code: str,
+    value: float,
+    identifier: str | None = None,
+) -> dict[str, Any]:
     obs = _obs(code, value)
     obs["id"] = f"obs-{code}"
     obs["subject"]["reference"] = "#p"
-    obs["contained"] = [{
+    patient: dict[str, Any] = {
         "resourceType": "Patient",
         "id": patient_id,
         "name": [{"family": name}],
-    }]
+    }
+    if identifier:
+        patient["identifier"] = [{
+            "system": "http://hospital.example/mrn", "value": identifier,
+        }]
+    obs["contained"] = [patient]
     return obs
 
 
@@ -294,13 +305,27 @@ def test_fhir_score_same_fragment_different_patients_stay_distinct(client):
     assert names == {"Smith", "Jones"}
 
 
-def test_fhir_score_identical_contained_patient_groups(client):
-    """Identical contained Patient resources across Observations are the
-    same patient and their vitals merge into one assessment."""
+def test_fhir_score_identical_contained_without_id_stays_distinct(client):
+    """Two Observations with byte-identical contained Patients but no
+    trusted identifier are DIFFERENT patients per FHIR contained-ref
+    scoping — they must not merge."""
     c, _ = client
     bundle = _bundle(
         _contained_obs("p", "Smith", "59408-5", 98.0),
         _contained_obs("p", "Smith", "8480-6", 120.0),
+    )
+    resp = c.post("/api/v1/fhir/score", json=bundle)
+    assert resp.status_code == 200
+    assert len(resp.json()["assessments"]) == 2
+
+
+def test_fhir_score_contained_identifier_merges(client):
+    """A contained Patient.identifier is a trusted cross-resource
+    identity — the same identifier across Observations is one patient."""
+    c, _ = client
+    bundle = _bundle(
+        _contained_obs("p", "Smith", "59408-5", 98.0, identifier="MRN-1"),
+        _contained_obs("p", "Smith", "8480-6", 120.0, identifier="MRN-1"),
     )
     resp = c.post("/api/v1/fhir/score", json=bundle)
     assert resp.status_code == 200
