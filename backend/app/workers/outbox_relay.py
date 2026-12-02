@@ -1,0 +1,105 @@
+"""Outbox relay — publishes committed outbox rows to Redis Streams.
+
+Runs as its own process (`python -m app.workers.outbox_relay`). Claims
+batches via the SECURITY DEFINER `outbox_claim_batch` (SKIP LOCKED safe
+for multiple replicas), publishes each row's signed envelope to its
+tenant stream, then marks `published_at` inside a tenant-scoped
+transaction so RLS is respected.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+from app.config import get_settings
+from app.db.pool import close_pool, create_pool, tenant_conn
+from app.db.redis_client import close_redis, create_redis, get_redis
+
+log = logging.getLogger("outbox_relay")
+
+POLL_INTERVAL_S = 1.0
+BATCH_SIZE = 100
+MAX_ATTEMPTS = 10
+
+
+async def _claim_batch(limit: int):
+    from app.db.pool import get_pool
+
+    return await get_pool().fetch(
+        "SELECT * FROM outbox_claim_batch($1)", limit
+    )
+
+
+async def _mark_published(tenant_id: str, row_id: int) -> None:
+    async with tenant_conn(tenant_id) as conn:
+        await conn.execute(
+            "UPDATE outbox_events SET published_at = now() WHERE id = $1",
+            row_id,
+        )
+
+
+async def _mark_failed(tenant_id: str, row_id: int, error: str) -> None:
+    async with tenant_conn(tenant_id) as conn:
+        await conn.execute(
+            "UPDATE outbox_events SET last_error = $2 WHERE id = $1",
+            row_id, error[:1000],
+        )
+
+
+async def run_forever() -> None:
+    settings = get_settings()
+    await create_pool(settings)
+    await create_redis(settings)
+    r = get_redis()
+    log.info("outbox relay started")
+    try:
+        while True:
+            try:
+                rows = await _claim_batch(BATCH_SIZE)
+            except Exception:
+                log.exception("outbox claim failed")
+                await asyncio.sleep(POLL_INTERVAL_S)
+                continue
+
+            for row in rows:
+                payload = row["payload"]
+                if isinstance(payload, str):
+                    payload = json.loads(payload)
+                stream = payload.get("stream")
+                envelope = payload.get("envelope")
+                try:
+                    if not stream or envelope is None:
+                        raise ValueError("outbox payload missing stream/envelope")
+                    await r.xadd(stream, {"event": json.dumps(envelope)}, maxlen=100000)
+                    await _mark_published(row["tenant_id"], row["id"])
+                except Exception as exc:
+                    log.warning("publish failed for outbox %s: %s", row["id"], exc)
+                    if row["attempts"] + 1 >= MAX_ATTEMPTS:
+                        await _dlq_fallback(r, row, str(exc))
+                    await _mark_failed(row["tenant_id"], row["id"], str(exc))
+            if not rows:
+                await asyncio.sleep(POLL_INTERVAL_S)
+    finally:
+        await close_redis()
+        await close_pool()
+
+
+async def _dlq_fallback(r, row, error: str) -> None:
+    """Exhausted retries → dead-letter stream so nothing is silently lost."""
+    payload = row["payload"]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    stream = payload.get("stream", "ingest:unknown")
+    dlq = stream + ":dlq" if ":dlq" not in stream else stream
+    await r.xadd(dlq, {"event": json.dumps(payload), "error": error[:1000]})
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(run_forever())
+
+
+if __name__ == "__main__":
+    main()

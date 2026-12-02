@@ -43,8 +43,12 @@ See `docs/architecture.md` for the full topology and data-flow lifecycle.
 
 ```bash
 cp .env.example .env          # fill in dev values
-docker compose up --build     # postgres + redis + api + worker + web
+docker compose up --build -d  # postgres + redis + api + relay + worker + viya-mock + web
 ```
+
+See `docs/local-setup.md` for prerequisites (Docker Desktop, Python 3.12,
+Node 22) and end-to-end local walkthrough; `docs/oidc-setup.md` for
+connecting a real IdP or minting local dev tokens.
 
 Without Docker, run backend tests directly:
 

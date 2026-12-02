@@ -29,7 +29,7 @@ services:
     # Require a password whenever REDIS_PASSWORD is set; loopback-only bind.
     command: >
       redis-server --appendonly yes
-      ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
+      --requirepass ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     volumes:
       - redisdata:/data
     ports:
@@ -62,6 +62,22 @@ services:
       timeout: 5s
       retries: 5
 
+  relay:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+    command: ["python", "-m", "app.workers.outbox_relay"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   worker:
     build:
       context: ./backend
@@ -78,6 +94,17 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      relay:
+        condition: service_started
+
+  viya-mock:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "app.sas.mock_viya"]
+    ports:
+      - "127.0.0.1:8080:8080"
 
   web:
     build:

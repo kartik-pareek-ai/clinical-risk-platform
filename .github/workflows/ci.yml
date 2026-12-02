@@ -38,3 +38,28 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run lint
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Postgres + Redis via compose
+        run: |
+          cp .env.example .env
+          docker compose up -d postgres redis
+          for i in $(seq 1 30); do
+            docker compose exec -T postgres pg_isready -U app -d clinical_risk && break
+            sleep 2
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+      - name: Integration tests (RLS, audit chain, outbox)
+        working-directory: backend
+        env:
+          RUN_INTEGRATION_TESTS: "1"
+          TEST_DATABASE_URL: postgresql://app:change-me-dev-only@localhost:5432/clinical_risk
+        run: pytest tests/integration -q

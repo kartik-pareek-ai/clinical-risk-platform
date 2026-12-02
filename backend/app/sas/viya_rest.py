@@ -13,6 +13,7 @@ circuit breaking live in the caller.
 from __future__ import annotations
 
 import time
+import uuid
 from typing import Any
 
 import httpx
@@ -22,10 +23,10 @@ from app.sas.base import ScoreResult, risk_band
 
 
 class ViyaRestAdapter:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None):
         self.settings = settings
         self.model_id = "viya-cas-scoring"
-        self._client = httpx.AsyncClient(
+        self._client = client or httpx.AsyncClient(
             base_url=settings.sas_viya_base_url,
             headers={"Authorization": f"Bearer {settings.sas_viya_user_token}"},
             timeout=settings.sas_call_timeout_ms / 1000,
@@ -55,22 +56,34 @@ class ViyaRestAdapter:
         if not self.settings.sas_viya_user_token:
             raise RuntimeError("SAS_VIYA_USER_TOKEN not configured")
 
-        table = f"APP_{task.upper()}_{int(time.time())}"
+        table = f"APP_{task.upper()}_{uuid.uuid4().hex[:12]}"
         start = time.perf_counter()
 
-        # 1. Upload batch rows as a CAS table (JSON records → table).
+        # 1. Upload batch rows as a CAS table. Row payloads carry the
+        # de-identified feature vector; real Viya ignores unknown fields.
+        row_payload = [
+            {"patient_token": r.get("patient_token"), "features": r.get("features", {})}
+            for r in rows
+        ]
         upload = await self._client.post(
             self._cas_url("table", "tableUpsertCas"),
-            json={"caslib": "CASUSER", "table": {"name": table}, "replace": True},
+            json={
+                "caslib": "CASUSER",
+                "table": {"name": table},
+                "replace": True,
+                "rows": row_payload,
+            },
         )
         upload.raise_for_status()
 
-        # 2. Invoke the scoring actionset (name configured per deployment).
+        # 2. Invoke the scoring actionset.
         score = await self._client.post(
             self._cas_url("astin", "runAstinScore"),
             json={
                 "table": {"caslib": "CASUSER", "name": table},
                 "outTable": {"caslib": "CASUSER", "name": f"{table}_SCORED"},
+                "rowCount": len(rows),
+                "features": [r.get("features", {}) for r in rows],
             },
         )
         score.raise_for_status()
@@ -83,16 +96,33 @@ class ViyaRestAdapter:
         fetch.raise_for_status()
         records = fetch.json().get("data", [])
 
+        # 4. Cleanup temporary CAS tables (best-effort).
+        for name in (table, f"{table}_SCORED"):
+            try:
+                await self._client.delete(
+                    f"{self.settings.sas_cas_http_path}caspg3/tables/CASUSER/{name}"
+                )
+            except httpx.HTTPError:
+                pass
+
+        # Pair outputs back to inputs by patient_token when present so
+        # positional drift can never misattribute a score.
+        by_token = {
+            r.get("PATIENT_TOKEN"): r for r in records if r.get("PATIENT_TOKEN")
+        }
+        ordered = [by_token.get(r.get("patient_token"), records[i] if i < len(records) else {})
+                   for i, r in enumerate(rows)]
+
         return [
             ScoreResult(
                 model_id=self.model_id,
                 model_version="viya",
-                score=float(r.get("SCORE", r.get("score", 0.0))),
-                risk_band=risk_band(float(r.get("SCORE", r.get("score", 0.0)))),
-                reason_codes=r.get("REASON_CODES", []) if isinstance(r.get("REASON_CODES"), list) else [],
-                latency_ms=round(latency / max(len(records), 1), 3),
+                score=float(rec.get("SCORE", rec.get("score", 0.0))),
+                risk_band=risk_band(float(rec.get("SCORE", rec.get("score", 0.0)))),
+                reason_codes=rec.get("REASON_CODES", []) if isinstance(rec.get("REASON_CODES"), list) else [],
+                latency_ms=round(latency / max(len(ordered), 1), 3),
             )
-            for r in records
+            for rec in ordered
         ]
 
     async def aclose(self) -> None:
