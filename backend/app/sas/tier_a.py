@@ -135,6 +135,7 @@ class TierAScorer:
             "I_SEPSIS_ONSET": predicted,
             "EM_CLASSIFICATION": predicted,
             "TIER_A_ALERT": p1 >= threshold,
+            "alert_threshold": threshold,
         }
 
     def _fallback(self, reason: str) -> dict[str, Any]:

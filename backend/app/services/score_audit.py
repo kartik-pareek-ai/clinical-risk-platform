@@ -55,3 +55,28 @@ class ScoreAuditor:
             for line in self.path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+
+    def read_tail(self, max_bytes: int = 8 * 1024 * 1024) -> list[dict[str, Any]]:
+        """Parse only the last ``max_bytes`` of the audit file.
+
+        The JSONL log is append-only and grows unboundedly; query
+        endpoints read the tail so memory stays constant. A partially
+        written final line is skipped rather than failing the request.
+        """
+        if not self.path.exists():
+            return []
+        size = self.path.stat().st_size
+        with open(self.path, "rb") as f:
+            if size > max_bytes:
+                f.seek(size - max_bytes)
+                f.readline()  # discard partial first line
+            data = f.read()
+        entries = []
+        for line in data.decode("utf-8", "replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return entries
