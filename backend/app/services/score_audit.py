@@ -122,7 +122,7 @@ class ScoreAuditor:
                         continue
                     try:
                         rec = json.loads(line)
-                    except json.JSONDecodeError:
+                    except (json.JSONDecodeError, UnicodeDecodeError):
                         continue
                     if predicate(rec):
                         matches.append(rec)
@@ -135,7 +135,7 @@ class ScoreAuditor:
                 rec = json.loads(tail)
                 if predicate(rec):
                     matches.append(rec)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
         matches.reverse()
         return matches
