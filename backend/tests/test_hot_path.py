@@ -188,6 +188,45 @@ def test_auto_missing_vitals_fallback_does_not_trip_breaker():
     assert hp.tier_b.calls == 5  # never skipped — not a Viya failure
 
 
+def test_tier_b_mode_input_fallback_preserves_failure_count():
+    """Missing-vitals fallbacks never contact Viya — they must not
+    reset the breaker's failure history during an outage."""
+    class _Seq:
+        configured = True
+        available = True
+
+        def __init__(self, results):
+            self.results = list(results)
+            self.calls = 0
+
+        def score(self, vitals, patient_token=None):
+            self.calls += 1
+            return self.results.pop(0)
+
+    hp = _hotpath(_settings(
+        hot_path_scorer="tier_b",
+        sas_breaker_failure_threshold=3,
+        sas_breaker_reset_timeout_s=60,
+    ))
+    hp.tier_b = _Seq([
+        {"P_SEPSIS_ONSET1": 0.026, "fallback": True,
+         "fallback_reason": "tier_b_unavailable: down"},
+        {"P_SEPSIS_ONSET1": 0.026, "fallback": True,
+         "fallback_reason": "tier_b_unavailable: down"},
+        {"P_SEPSIS_ONSET1": 0.026, "fallback": True,
+         "fallback_reason": "missing SPO2"},   # input-driven, no Viya call
+        {"P_SEPSIS_ONSET1": 0.026, "fallback": True,
+         "fallback_reason": "tier_b_unavailable: down"},
+    ])
+    hp.score(VITALS)
+    hp.score(VITALS)
+    hp.score(VITALS)
+    assert hp._tier_b_failures == 2  # input fallback did not reset
+    hp.score(VITALS)
+    assert hp._tier_b_failures == 3
+    assert hp._tier_b_open_until > 0  # breaker opened
+
+
 def test_invalid_mode_rejected():
     with pytest.raises(ValueError, match="HOT_PATH_SCORER"):
         HotPathScorer(_settings(hot_path_scorer="bogus"))

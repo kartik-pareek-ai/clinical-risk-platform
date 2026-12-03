@@ -10,8 +10,9 @@ metadata:
 spec:
   # ReadWriteMany: two api replicas may land on different nodes, so the
   # claim must support concurrent attachment (EFS/NFS/Filestore or
-  # similar). On single-node clusters (e.g. local-path) scale api to 1
-  # or accept that both replicas share one node's volume.
+  # similar). On RWO-only provisioners (e.g. local-path), change this
+  # claim to ReadWriteOnce AND scale api to 1 replica — scaling alone
+  # leaves an unsatisfiable RWX request and the pod pending.
   accessModes: ["ReadWriteMany"]
   resources:
     requests:

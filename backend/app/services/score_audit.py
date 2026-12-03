@@ -130,7 +130,7 @@ class ScoreAuditor:
                             break
         # File start reached: `tail` is the first line — complete if the
         # file begins on a line boundary, so parse it before stopping.
-        if pos == 0 and tail.strip():
+        if pos == 0 and tail.strip() and len(matches) < max_entries:
             try:
                 rec = json.loads(tail)
                 if predicate(rec):

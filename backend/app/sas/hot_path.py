@@ -122,12 +122,18 @@ class HotPathScorer:
             )
 
     def _tier_b_outcome(self, result: dict[str, Any]) -> None:
-        """Account an accepted Tier-B result: real scores and
-        input-driven fallbacks (missing vitals) are healthy; only
-        tier_b_unavailable results count toward the breaker."""
+        """Account an accepted Tier-B result.
+
+        - Real score → reset the breaker.
+        - tier_b_unavailable → count toward the breaker.
+        - Input-driven fallback (missing vitals) → Viya was never
+          contacted, so breaker state is left UNCHANGED — otherwise
+          interleaved bad requests would erase failure history during
+          a sustained outage."""
         reason = str(result.get("fallback_reason", ""))
-        if result.get("fallback") and reason.startswith("tier_b_unavailable"):
-            self._tier_b_failure()
+        if result.get("fallback"):
+            if reason.startswith("tier_b_unavailable"):
+                self._tier_b_failure()
         else:
             self._tier_b_failures = 0
             self._tier_b_open_until = 0.0

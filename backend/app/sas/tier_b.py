@@ -21,6 +21,7 @@ on a private event loop per call.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from typing import Any
 
@@ -185,7 +186,10 @@ class TierBViyaScorer:
         outs = scored.outputs or {}
         p1 = float(scored.score)
         p0 = _as_float(outs.get("P_SEPSIS_ONSET0"))
-        if p0 is None:
+        # A supplied class-0 must be finite and in range — NaN or
+        # out-of-range engine output falls back to the complement of
+        # the validated event probability rather than reaching JSON.
+        if p0 is None or not math.isfinite(p0) or not 0.0 <= p0 <= 1.0:
             p0 = 1.0 - p1
         result = self._result(p0, p1, self.alert_threshold)
         reason_codes = scored.reason_codes or outs.get("REASON_CODES") or []
