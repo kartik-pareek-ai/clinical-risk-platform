@@ -117,7 +117,12 @@ services:
     depends_on:
       - api
     ports:
-      - "5173:80"
+      - "5173:8080"
+    # nginx-unprivileged needs writable cache/run/tmp dirs.
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
 
 volumes:
   pgdata:

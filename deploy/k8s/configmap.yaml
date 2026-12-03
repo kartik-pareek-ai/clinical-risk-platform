@@ -1,0 +1,42 @@
+# Non-secret configuration for the clinical-risk-platform workloads.
+# Secrets (passwords, tokens, KEK material) live in the
+# `clinical-risk-secrets` Secret — see secret.example.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clinical-risk-config
+  namespace: clinical-risk
+data:
+  APP_ENV: "production"
+  APP_NAME: clinical-risk-platform
+  LOG_LEVEL: "INFO"
+
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: clinical_risk
+  POSTGRES_USER: app
+
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+
+  # Scoring: Tier-A ONNX hot path; Tier-B Viya activates automatically
+  # once SAS_VIYA_* secrets are populated (HOT_PATH_SCORER=auto).
+  SCORING_ADAPTER: onnx
+  HOT_PATH_SCORER: auto
+  ONNX_SEPSIS_MODEL_PATH: /models/sepsis_tier_a.onnx
+  TIER_A_ALERT_THRESHOLD: "0.5"
+  SAS_CAS_HTTP_PATH: /cas-shared-default-http/
+  SAS_MODEL_REPOSITORY_PATH: /modelRepository
+  SAS_VIYA_SCORE_ACTIONSET: astin
+  SAS_VIYA_SCORE_ACTION: runAstinScore
+  SAS_VIYA_SCORE_CASLIB: CASUSER
+
+  SCORE_AUDIT_LOG_PATH: /srv/logs/scoring_audit.jsonl
+  DRIFT_BASELINE_PATH: /models/sepsis_baseline.json
+  DRIFT_MIN_SAMPLES: "30"
+
+  # OIDC — point at your IdP; dev_static_token must stay empty in prod.
+  OIDC_ISSUER: ""
+  OIDC_AUDIENCE: clinical-risk-api
+  OIDC_CLIENT_ID: clinical-risk-web
+  DEV_STATIC_TOKEN: ""

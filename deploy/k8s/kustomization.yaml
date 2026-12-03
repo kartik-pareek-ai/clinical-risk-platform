@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: clinical-risk
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  # db-init base lives beside the init scripts (kustomize roots may
+  # only reference files inside themselves — bases may live elsewhere).
+  - ../../backend/db/init
+  - data.yaml
+  - backend.yaml
+  - frontend.yaml
+  - networkpolicy.yaml
+
+# Container images — build & push with the names below, then deploy:
+#   kubectl apply -k deploy/k8s
+images:
+  - name: clinical-risk-platform-api
+    newName: ghcr.io/kartik-pareek-ai/clinical-risk-platform-api
+    newTag: latest
+  - name: clinical-risk-platform-web
+    newName: ghcr.io/kartik-pareek-ai/clinical-risk-platform-web
+    newTag: latest
+
+commonLabels:
+  app.kubernetes.io/part-of: clinical-risk-platform

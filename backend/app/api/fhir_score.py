@@ -26,7 +26,7 @@ from app.auth.oidc import Principal, require_role
 from app.config import Settings, get_settings
 from app.fhir.features import build_feature_vector
 from app.fhir.validator import MAX_PAYLOAD_BYTES
-from app.sas.tier_a import TierAScorer
+from app.sas.hot_path import SyncScorer
 from app.security import tokenizer
 from app.services.score_audit import ScoreAuditor
 
@@ -308,7 +308,7 @@ def _risk_assessment(
 async def fhir_score(
     request: Request,
     principal: Principal = Depends(require_role("clinician", "admin", "integration")),
-    scorer: TierAScorer = Depends(get_scorer),
+    scorer: SyncScorer = Depends(get_scorer),
     auditor: ScoreAuditor = Depends(get_auditor),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
@@ -371,7 +371,7 @@ async def fhir_score(
     if not scorer.available:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Tier-A scoring model unavailable",
+            "No scoring tier available",
         )
 
     request_id = uuid.uuid4().hex

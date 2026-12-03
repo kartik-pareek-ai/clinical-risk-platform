@@ -22,11 +22,15 @@ from typing import Any, Protocol
 class ScoreResult:
     model_id: str
     model_version: str
-    score: float                      # 0..1
+    score: float                      # 0..1 — P(event), i.e. P_SEPSIS_ONSET1
     risk_band: str                    # low | moderate | high | critical
     reason_codes: list[dict[str, Any]] = field(default_factory=list)
     champion_flag: bool = True
     latency_ms: float = 0.0
+    # Raw scoring-engine output columns (P_SEPSIS_ONSET0/1, EM_*, …) so
+    # callers can rebuild the full SAS export contract without a second
+    # round-trip. Empty for adapters that only return a scalar score.
+    outputs: dict[str, Any] = field(default_factory=dict)
 
 
 class ScoringAdapter(Protocol):

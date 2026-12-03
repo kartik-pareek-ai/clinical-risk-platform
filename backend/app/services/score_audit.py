@@ -80,3 +80,62 @@ class ScoreAuditor:
             except json.JSONDecodeError:
                 continue
         return entries
+
+    def read_tail_filtered(
+        self,
+        predicate,
+        max_entries: int,
+        max_scan_bytes: int = 256 * 1024 * 1024,
+        chunk_bytes: int = 1024 * 1024,
+    ) -> list[dict[str, Any]]:
+        """Collect up to ``max_entries`` records matching ``predicate``,
+        scanning the file backward from the end.
+
+        Unlike ``read_tail`` — which caps the shared log before any
+        filtering — this keeps reading older chunks until the caller's
+        window is filled or ``max_scan_bytes`` is exhausted, so one
+        tenant's traffic cannot displace another tenant's history.
+        Memory stays bounded: only matching records are retained, and
+        scanning stops as soon as ``max_entries`` is reached.
+        Returns matches oldest-first (file order).
+        """
+        if not self.path.exists() or max_entries <= 0:
+            return []
+        matches: list[dict[str, Any]] = []
+        scanned = 0
+        with open(self.path, "rb") as f:
+            f.seek(0, 2)
+            pos = f.tell()
+            tail = b""
+            while pos > 0 and len(matches) < max_entries and scanned < max_scan_bytes:
+                read_size = min(chunk_bytes, pos, max_scan_bytes - scanned)
+                pos -= read_size
+                scanned += read_size
+                f.seek(pos)
+                tail = f.read(read_size) + tail
+                # Only parse complete lines; keep the partial head for
+                # the next (older) chunk.
+                lines = tail.split(b"\n")
+                tail = lines[0]
+                for line in reversed(lines[1:]):
+                    if not line.strip():
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if predicate(rec):
+                        matches.append(rec)
+                        if len(matches) >= max_entries:
+                            break
+        # File start reached: `tail` is the first line — complete if the
+        # file begins on a line boundary, so parse it before stopping.
+        if pos == 0 and tail.strip() and len(matches) < max_entries:
+            try:
+                rec = json.loads(tail)
+                if predicate(rec):
+                    matches.append(rec)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pass
+        matches.reverse()
+        return matches
