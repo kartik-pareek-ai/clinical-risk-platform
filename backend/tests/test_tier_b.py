@@ -156,11 +156,18 @@ def test_tier_b_timeout_returns_flagged_fallback():
                 continue
             except OSError:
                 break
-            conn.settimeout(0.5)
-            # Hold the connection open without ever responding.
+            conn.settimeout(0.2)
+            # Hold the connection open without ever responding for a
+            # fixed period — a socket.timeout while reading just means
+            # "still silent", not "peer went away".
+            deadline = time.monotonic() + 3.0
             try:
-                while conn.recv(4096):
-                    pass
+                while time.monotonic() < deadline and not stop.is_set():
+                    try:
+                        if not conn.recv(4096):
+                            break
+                    except socket.timeout:
+                        continue
             except OSError:
                 pass
             finally:
@@ -188,7 +195,10 @@ def test_tier_b_timeout_returns_flagged_fallback():
         elapsed = time.perf_counter() - start
         assert result["fallback"] is True
         assert result["fallback_reason"].startswith("tier_b_unavailable")
-        assert elapsed < 10
+        # The 200 ms client timeout must end the call well before the
+        # sink's 3 s hold — a closed-connection error would also produce
+        # a fallback, so only the elapsed bound proves a timeout fired.
+        assert elapsed < 1.5
     finally:
         stop.set()
         srv.close()

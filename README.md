@@ -159,11 +159,12 @@ to HTTPS endpoints (loopback/`viya-mock` excepted in dev).
 > so `SAS_VIYA_USER_TOKEN` cannot be used against it. Live Tier-B
 > requires an **enterprise SAS Viya** deployment (or Viya 4) with an
 > OAuth/Bearer-token-capable Logon Manager endpoint. Until then,
-> leave `SAS_VIYA_BASE_URL`/`SAS_VIYA_USER_TOKEN` unset (or point them
-> at the compose `viya-mock`): `HOT_PATH_SCORER=auto` detects the
-> missing/unreachable Tier-B and seamlessly serves Tier-A ONNX, and
-> `tier_b` mode degrades to flagged fallback priors — never a
-> fabricated score.
+> leave `SAS_VIYA_BASE_URL`/`SAS_VIYA_USER_TOKEN` unset:
+> `HOT_PATH_SCORER=auto` detects the missing/unreachable Tier-B and
+> seamlessly serves Tier-A ONNX (when `sepsis_tier_a.onnx` is present),
+> and `tier_b` mode degrades to flagged fallback priors — never a
+> fabricated score. Note: setting the Viya vars to the compose
+> `viya-mock` *with* a token selects Tier-B (the mock), not Tier-A.
 
 **Drift monitoring.** `GET /api/v1/drift/sepsis` (above) plus
 `sas/models/sepsis_drift_report.sas` for the SAS-side champion/
