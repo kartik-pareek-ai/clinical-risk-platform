@@ -1,0 +1,51 @@
+# Baseline network policy — deny all ingress by default, then allow
+# only the flows the platform actually needs. Egress is unrestricted
+# (the api/worker must reach Postgres, Redis, OIDC, and optionally
+# SAS Viya); tighten egress per environment as required.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: clinical-risk
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web
+  namespace: clinical-risk
+spec:
+  podSelector:
+    matchLabels: { app: web }
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports: [{ port: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-ingress
+  namespace: clinical-risk
+spec:
+  podSelector:
+    matchLabels: { app: api }
+  policyTypes: ["Ingress"]
+  ingress:
+    # web proxies browser traffic; probes come from the kubelet
+    # (node IPs — allow all sources on the app port for probes).
+    - ports: [{ port: 8000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-data-ingress
+  namespace: clinical-risk
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [postgres, redis] }
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports: [{ port: 5432 }, { port: 6379 }]

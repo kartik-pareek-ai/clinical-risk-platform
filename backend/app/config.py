@@ -35,8 +35,20 @@ class Settings(BaseSettings):
     sas_viya_user_token: str = ""
     sas_cas_http_path: str = "/cas-shared-default-http/"
     sas_model_repository_path: str = "/modelRepository"
+    sas_viya_model_version: str = ""        # reported as model_version on Tier-B scores
+    sas_viya_astore_name: str = ""          # e.g. _9D11BA83DF49408F968B79D4986B2.astore
+    sas_viya_score_actionset: str = "astin"
+    sas_viya_score_action: str = "runAstinScore"
+    sas_viya_score_caslib: str = "CASUSER"
 
     scoring_adapter: str = "mock"  # mock | onnx | viya_rest
+    # Synchronous hot path (/api/v1/score, /api/v1/fhir/score):
+    #   auto   → Tier-B Viya when configured+reachable, else Tier-A ONNX
+    #   tier_a → ONNX only (Phase 2 behavior)
+    #   tier_b → Viya only; falls back to flagged priors when unreachable
+    hot_path_scorer: str = "auto"
+    drift_baseline_path: str = ""   # defaults to models/sepsis_baseline.json
+    drift_min_samples: int = 30
     scoring_batch_size: int = 50
     scoring_batch_window_ms: int = 3000
     sas_call_timeout_ms: int = 8000

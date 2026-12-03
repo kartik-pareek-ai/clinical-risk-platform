@@ -91,10 +91,23 @@ async def run_astin_score(request: Request) -> dict[str, Any]:
     else:
         rows_iter = rows
     for row in rows_iter:
-        feats = row.get("features", row) if isinstance(row, dict) else {}
-        score, reasons = _score_one({"features": feats})
+        feats = row.get("features")
+        if feats is None and isinstance(row, dict):
+            # Columnar upload: feature values arrive as top-level CAS
+            # columns (possibly SAS-style uppercase names) alongside
+            # ROW_ID/patient_token passthrough fields.
+            feats = {
+                str(k).lower(): v
+                for k, v in row.items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            }
+        score, reasons = _score_one({"features": feats or {}})
         scored_rows.append({
             "SCORE": score,
+            # Mirror the SAS export contract so Tier-B callers can read
+            # P_SEPSIS_ONSET1 directly off the scoring table.
+            "P_SEPSIS_ONSET1": score,
+            "P_SEPSIS_ONSET0": round(1.0 - score, 6),
             "RISK_BAND": risk_band(score),
             "REASON_CODES": reasons,
             "PATIENT_TOKEN": row.get("patient_token", row.get("PATIENT_TOKEN", "pt-unknown")),

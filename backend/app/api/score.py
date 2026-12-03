@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.auth.oidc import Principal, require_role
 from app.config import Settings, get_settings
-from app.sas.tier_a import TierAScorer
+from app.sas.hot_path import HotPathScorer, SyncScorer
 from app.services.score_audit import ScoreAuditor
 
 router = APIRouter()
@@ -37,21 +37,19 @@ _KEY_ALIASES = {
 _SCORER_LOCK = threading.Lock()
 
 
-def get_scorer(request: Request) -> TierAScorer:
+def get_scorer(request: Request) -> SyncScorer:
     scorer = getattr(request.app.state, "tier_a_scorer", None)
     if scorer is not None:
         return scorer
     # Double-checked locking: concurrent first requests must not each
-    # construct their own TierAScorer/session.
+    # construct their own scorer/sessions. The hot-path router picks
+    # Tier-B (Viya) or Tier-A (ONNX) per HOT_PATH_SCORER.
     with _SCORER_LOCK:
-        scorer = getattr(request.app.state, "tier_a_scorer", None)
+        scorer = getattr(request.app.state, "hot_path_scorer", None)
         if scorer is None:
             settings = get_settings()
-            scorer = TierAScorer(
-                settings.onnx_sepsis_model_path,
-                alert_threshold=settings.tier_a_alert_threshold,
-            )
-            request.app.state.tier_a_scorer = scorer
+            scorer = HotPathScorer(settings)
+            request.app.state.hot_path_scorer = scorer
         return scorer
 
 
@@ -73,7 +71,7 @@ def _normalize(payload: dict[str, Any]) -> dict[str, Any]:
 async def score_patient(
     request: Request,
     principal: Principal = Depends(require_role("clinician", "admin", "integration")),
-    scorer: TierAScorer = Depends(get_scorer),
+    scorer: SyncScorer = Depends(get_scorer),
     auditor: ScoreAuditor = Depends(get_auditor),
 ) -> dict[str, Any]:
     try:
@@ -89,7 +87,7 @@ async def score_patient(
     if not scorer.available:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Tier-A scoring model unavailable",
+            "No scoring tier available",
         )
 
     # Inference (incl. lazy session init) is synchronous CPU work — keep

@@ -7,14 +7,28 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health")
 async def health() -> dict[str, Any]:
+    from pathlib import Path
+
     from app.config import get_settings
-    from app.sas.tier_a import TierAScorer
 
     settings = get_settings()
-    # Availability is a path check — the ONNX session stays lazy.
-    scorer = TierAScorer(settings.onnx_sepsis_model_path)
-    tier_a = "available" if scorer.available else "unavailable"
-    return {"status": "ok", "scoring": {"tier_a": tier_a}}
+    # Cheap availability checks only — no scorer/session/client is
+    # constructed here (this endpoint is polled by orchestrators).
+    tier_b_configured = bool(
+        settings.sas_viya_base_url and settings.sas_viya_user_token
+    )
+    return {
+        "status": "ok",
+        "scoring": {
+            "hot_path": settings.hot_path_scorer,
+            "tier_a": (
+                "available"
+                if Path(settings.onnx_sepsis_model_path).exists()
+                else "unavailable"
+            ),
+            "tier_b": "configured" if tier_b_configured else "unconfigured",
+        },
+    }
 
 
 @router.get("/health/ready")
