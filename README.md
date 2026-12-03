@@ -15,7 +15,9 @@ environments.
   `I_SEPSIS_ONSET`, `EM_CLASSIFICATION`) plus `TIER_A_ALERT`, per-vital
   explainability, and a `request_id` on every call.
 - **Two-tier scoring** — Tier-A runs a local ONNX Runtime model
-  (exported from SAS); Tier-B performs live SAS Viya/CAS scoring with a
+  (a scikit-learn baseline trained by `models/export_onnx.py`, or a
+  SAS-exported artifact dropped in at the same path); Tier-B performs
+  live SAS Viya/CAS scoring with a
   circuit breaker and safe fallback to the SAS export priors
   (`0.974` / `0.026`) — it never fabricates a score.
 - **FHIR R4 native** — ingests `Bundle`/`Observation` resources with
