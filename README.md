@@ -141,7 +141,7 @@ pytest
 
 | Mode | Behavior |
 |---|---|
-| `auto` (default) | Tier-B Viya when `SAS_VIYA_BASE_URL` + `SAS_VIYA_USER_TOKEN` are set; falls through to Tier-A ONNX on any Tier-B failure; flagged fallback priors (0.974/0.026) if nothing can score |
+| `auto` (default) | Tier-B Viya when `SAS_VIYA_BASE_URL` + `SAS_VIYA_USER_TOKEN` are set; falls through to Tier-A ONNX on any Tier-B failure (a circuit breaker skips Tier-B during sustained outages); flagged fallback priors (0.974/0.026) if a configured tier fails mid-request. With **no** tier configured at all, the endpoints return 503 |
 | `tier_a` | ONNX only |
 | `tier_b` | Viya only — unreachable Viya returns flagged fallback priors, never a fabricated score |
 

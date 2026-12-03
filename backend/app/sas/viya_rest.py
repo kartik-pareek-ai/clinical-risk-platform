@@ -12,6 +12,7 @@ circuit breaking live in the caller.
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from typing import Any
@@ -75,15 +76,21 @@ def validate_viya_paths(settings: Settings) -> None:
 
 
 def event_probability(record: dict[str, Any]) -> float | None:
-    """Extract P(event) from a CAS scoring-table row, or None."""
+    """Extract P(event) from a CAS scoring-table row, or None.
+
+    Only finite values in [0, 1] qualify — a NaN or out-of-range column
+    must fail closed (score_batch raises → flagged fallback) rather than
+    surface as a fabricated low-risk score."""
     for col in _EVENT_PROB_COLUMNS:
         val = record.get(col)
         if val is None:
             continue
         try:
-            return float(val)
+            f = float(val)
         except (TypeError, ValueError):
             continue
+        if math.isfinite(f) and 0.0 <= f <= 1.0:
+            return f
     return None
 
 
@@ -155,40 +162,43 @@ class ViyaRestAdapter:
         )
         upload.raise_for_status()
 
-        # 2. Invoke the scoring actionset (ASTORE/ModelStore published
-        # model). SAS_VIYA_ASTORE_NAME pins a specific artifact when set.
-        score_body: dict[str, Any] = {
-            "table": {"caslib": caslib, "name": table},
-            "outTable": {"caslib": caslib, "name": f"{table}_SCORED"},
-            "rowCount": len(rows),
-        }
-        if self.settings.sas_viya_astore_name:
-            score_body["model"] = self.settings.sas_viya_astore_name
-        score = await self._client.post(
-            self._cas_url(
-                self.settings.sas_viya_score_actionset,
-                self.settings.sas_viya_score_action,
-            ),
-            json=score_body,
-        )
-        score.raise_for_status()
-        latency = (time.perf_counter() - start) * 1000
+        latency = 0.0
+        try:
+            # 2. Invoke the scoring actionset (ASTORE/ModelStore published
+            # model). SAS_VIYA_ASTORE_NAME pins a specific artifact when set.
+            score_body: dict[str, Any] = {
+                "table": {"caslib": caslib, "name": table},
+                "outTable": {"caslib": caslib, "name": f"{table}_SCORED"},
+                "rowCount": len(rows),
+            }
+            if self.settings.sas_viya_astore_name:
+                score_body["model"] = self.settings.sas_viya_astore_name
+            score = await self._client.post(
+                self._cas_url(
+                    self.settings.sas_viya_score_actionset,
+                    self.settings.sas_viya_score_action,
+                ),
+                json=score_body,
+            )
+            score.raise_for_status()
+            latency = (time.perf_counter() - start) * 1000
 
-        # 3. Fetch scores + attribution back.
-        fetch = await self._client.get(
-            f"{self.settings.sas_cas_http_path}caspg3/tables/{caslib}/{table}_SCORED"
-        )
-        fetch.raise_for_status()
-        records = fetch.json().get("data", [])
-
-        # 4. Cleanup temporary CAS tables (best-effort).
-        for name in (table, f"{table}_SCORED"):
-            try:
-                await self._client.delete(
-                    f"{self.settings.sas_cas_http_path}caspg3/tables/{caslib}/{name}"
-                )
-            except httpx.HTTPError:
-                pass
+            # 3. Fetch scores + attribution back.
+            fetch = await self._client.get(
+                f"{self.settings.sas_cas_http_path}caspg3/tables/{caslib}/{table}_SCORED"
+            )
+            fetch.raise_for_status()
+            records = fetch.json().get("data", [])
+        finally:
+            # 4. Cleanup temporary CAS tables — the upload holds clinical
+            # inputs, so drop it even when scoring/fetch fails.
+            for name in (table, f"{table}_SCORED"):
+                try:
+                    await self._client.delete(
+                        f"{self.settings.sas_cas_http_path}caspg3/tables/{caslib}/{name}"
+                    )
+                except httpx.HTTPError:
+                    pass
 
         # Pair outputs back to inputs by ROW_ID. Every input must have
         # exactly one matching output — a missing or duplicated ROW_ID

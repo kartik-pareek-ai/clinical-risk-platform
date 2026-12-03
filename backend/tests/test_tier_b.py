@@ -99,3 +99,49 @@ def test_tier_b_health_unconfigured():
     settings = _settings(sas_viya_base_url="", sas_viya_user_token="")
     scorer = TierBViyaScorer(settings)
     assert scorer.health() is False
+
+
+def test_tier_b_sequential_scores_real_http(tmp_path):
+    """Regression: the cached scorer must not reuse an httpx.AsyncClient
+    across asyncio.run event loops. Two sequential scores against a
+    real HTTP server (live mock_viya on a loopback port) must both
+    succeed — a pooled keep-alive connection bound to a closed loop
+    would fail the second call."""
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    server = uvicorn.Server(
+        uvicorn.Config(mock_viya_app, host="127.0.0.1", port=port,
+                       log_level="error")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    assert server.started
+
+    try:
+        # No injected adapter — exercises the per-call client lifecycle.
+        settings = _settings(
+            sas_viya_base_url=f"http://127.0.0.1:{port}",
+        )
+        scorer = TierBViyaScorer(settings)
+        first = scorer.score(HIGH_RISK)
+        second = scorer.score(LOW_RISK)
+        assert first["fallback"] is False
+        assert second["fallback"] is False
+        assert first["P_SEPSIS_ONSET1"] > second["P_SEPSIS_ONSET1"]
+        assert scorer.health() is True
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)

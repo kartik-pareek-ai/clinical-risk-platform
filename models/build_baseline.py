@@ -79,10 +79,14 @@ def main() -> int:
     with CSV_PATH.open(newline="", encoding="utf-8") as f:
         for rec in csv.DictReader(f):
             try:
-                rows_x.append([float(rec[k]) for k in FEATURES])
-                labels.append(int(rec["SEPSIS_ONSET"]))
+                feats = [float(rec[k]) for k in FEATURES]
+                label = int(rec["SEPSIS_ONSET"])
             except (KeyError, ValueError):
                 continue
+            # Append only after BOTH conversions succeed — a bad label
+            # must not leave orphan feature rows in the baseline.
+            rows_x.append(feats)
+            labels.append(label)
     if not rows_x:
         print("no usable rows in sepsis_features.csv", file=sys.stderr)
         return 1

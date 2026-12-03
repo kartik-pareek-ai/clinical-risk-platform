@@ -127,6 +127,67 @@ def test_auto_all_down_returns_flagged_priors():
     assert result["P_SEPSIS_ONSET1"] == pytest.approx(0.026)
 
 
+def test_auto_breaker_skips_tier_b_after_threshold():
+    """Sustained tier_b_unavailable results open the circuit — later
+    requests go straight to Tier-A instead of paying the Viya timeout."""
+    hp = _hotpath(_settings(
+        hot_path_scorer="auto",
+        sas_breaker_failure_threshold=3,
+        sas_breaker_reset_timeout_s=60,
+    ))
+    hp.tier_b = _FakeTier(result={
+        "P_SEPSIS_ONSET1": 0.026, "fallback": True,
+        "fallback_reason": "tier_b_unavailable: connection refused",
+    })
+    hp.tier_b.configured = True
+    hp.tier_a = _FakeTier(available=True, result={"P_SEPSIS_ONSET1": 0.4})
+
+    for _ in range(3):
+        hp.score(VITALS)
+    assert hp.tier_b.calls == 3
+
+    result = hp.score(VITALS)  # breaker now open
+    assert result["scoring_tier"] == "tier_a"
+    assert hp.tier_b.calls == 3  # Tier-B not attempted
+
+
+def test_tier_b_mode_breaker_open_returns_flagged_priors():
+    hp = _hotpath(_settings(
+        hot_path_scorer="tier_b",
+        sas_breaker_failure_threshold=1,
+        sas_breaker_reset_timeout_s=60,
+    ))
+    hp.tier_b = _FakeTier(result={
+        "P_SEPSIS_ONSET1": 0.026, "fallback": True,
+        "fallback_reason": "tier_b_unavailable: down",
+    })
+    hp.tier_b.configured = True
+    hp.score(VITALS)  # opens the breaker (threshold=1)
+    result = hp.score(VITALS)
+    assert result["fallback"] is True
+    assert "circuit open" in result["fallback_reason"]
+    assert hp.tier_b.calls == 1
+
+
+def test_auto_missing_vitals_fallback_does_not_trip_breaker():
+    """Input-driven fallbacks (missing vitals) are not Viya failures —
+    they must not count toward the circuit breaker."""
+    hp = _hotpath(_settings(
+        hot_path_scorer="auto",
+        sas_breaker_failure_threshold=2,
+        sas_breaker_reset_timeout_s=60,
+    ))
+    hp.tier_b = _FakeTier(result={
+        "P_SEPSIS_ONSET1": 0.026, "fallback": True,
+        "fallback_reason": "missing SPO2",
+    })
+    hp.tier_b.configured = True
+    hp.tier_a = _FakeTier(available=True, result={"P_SEPSIS_ONSET1": 0.4})
+    for _ in range(5):
+        hp.score(VITALS)
+    assert hp.tier_b.calls == 5  # never skipped — not a Viya failure
+
+
 def test_invalid_mode_rejected():
     with pytest.raises(ValueError, match="HOT_PATH_SCORER"):
         HotPathScorer(_settings(hot_path_scorer="bogus"))

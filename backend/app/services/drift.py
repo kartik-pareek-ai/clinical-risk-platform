@@ -77,11 +77,14 @@ def _psi(expected_edges: list[float], expected_counts: list[float],
 
 
 def _bin_index(edges: list[float], v: float) -> int:
-    """Decile edges are interior quantiles → len(edges)+1 bins."""
+    """Decile edges are interior quantiles → len(edges)+1 bins.
+
+    Half-open bins [edge_i, edge_i+1) matching np.histogram: a value
+    equal to an edge belongs to the UPPER bin."""
     lo, hi = 0, len(edges)
     while lo < hi:
         mid = (lo + hi) // 2
-        if v <= edges[mid]:
+        if v < edges[mid]:
             hi = mid
         else:
             lo = mid + 1
@@ -99,7 +102,8 @@ def _baseline_bin_probs(feature_stats: dict[str, Any]) -> list[float]:
 
 
 def _feature_drift(entries: list[dict[str, Any]], name: str,
-                   stats: dict[str, Any]) -> dict[str, Any]:
+                   stats: dict[str, Any],
+                   min_samples: int) -> dict[str, Any]:
     values = []
     for e in entries:
         vitals = e.get("input_vitals") or {}
@@ -113,10 +117,22 @@ def _feature_drift(entries: list[dict[str, Any]], name: str,
         if math.isfinite(f):
             values.append(f)
 
+    mean = sum(values) / len(values) if values else 0.0
     edges = stats.get("decile_edges", [])
     expected = _baseline_bin_probs(stats)
-    psi = _psi(edges, expected, values) if values else 0.0
-    mean = sum(values) / len(values) if values else 0.0
+    # Under-sampled features report insufficient_data rather than
+    # drift from a handful of (or zero) observations.
+    if len(values) < min_samples:
+        return {
+            "feature": name,
+            "n": len(values),
+            "mean": round(mean, 4) if values else None,
+            "baseline_mean": stats.get("mean"),
+            "psi": None,
+            "z_shift": None,
+            "status": "insufficient_data",
+        }
+    psi = _psi(edges, expected, values)
     std = stats.get("std") or 0.0
     z_shift = abs(mean - (stats.get("mean") or 0.0)) / std if std > 0 else 0.0
 
@@ -138,11 +154,10 @@ def _feature_drift(entries: list[dict[str, Any]], name: str,
 
 
 def _risk_drift(entries: list[dict[str, Any]],
-                baseline: dict[str, Any]) -> dict[str, Any]:
+                baseline: dict[str, Any],
+                min_samples: int) -> dict[str, Any]:
     p1_stats = baseline.get("p_sepsis_onset1", {})
     p1_values = []
-    alerts = 0
-    scored = 0
     for e in entries:
         p1 = e.get("p_sepsis_onset1")
         if p1 is None:
@@ -151,13 +166,18 @@ def _risk_drift(entries: list[dict[str, Any]],
             f = float(p1)
         except (TypeError, ValueError):
             continue
-        if not math.isfinite(f):
-            continue
-        p1_values.append(f)
-        scored += 1
-        if e.get("tier_a_alert"):
-            alerts += 1
+        if math.isfinite(f):
+            p1_values.append(f)
 
+    # Alert rate is recomputed from stored probabilities at the
+    # BASELINE threshold — the stored tier_a_alert flags were set at
+    # whatever runtime threshold was configured at scoring time, so
+    # counting them would report drift on a pure config change.
+    threshold = p1_stats.get("alert_threshold")
+    if threshold is None:
+        threshold = baseline.get("alert_threshold", 0.5)
+    scored = len(p1_values)
+    alerts = sum(1 for v in p1_values if v >= threshold)
     base_alert = p1_stats.get("alert_rate")
     alert_rate = alerts / scored if scored else 0.0
     alert_delta = (
@@ -167,18 +187,21 @@ def _risk_drift(entries: list[dict[str, Any]],
     std = p1_stats.get("std") or 0.0
     z_shift = abs(mean - (p1_stats.get("mean") or 0.0)) / std if std > 0 else 0.0
 
-    if alert_delta >= _ALERT_RATE_DELTA or z_shift >= 3.0:
+    if scored < min_samples:
+        status = "insufficient_data"
+    elif alert_delta >= _ALERT_RATE_DELTA or z_shift >= 3.0:
         status = "drift"
     elif alert_delta >= _ALERT_RATE_DELTA / 2 or z_shift >= 2.0:
         status = "moderate"
     else:
         status = "stable"
     return {
-        "n": len(p1_values),
+        "n": scored,
         "mean_p_sepsis_onset1": round(mean, 6),
         "baseline_mean_p1": p1_stats.get("mean"),
-        "z_shift": round(z_shift, 4),
+        "z_shift": round(z_shift, 4) if scored >= min_samples else None,
         "alert_rate": round(alert_rate, 4),
+        "alert_threshold_used": threshold,
         "baseline_alert_rate": base_alert,
         "alert_rate_delta": round(alert_delta, 4),
         "status": status,
@@ -206,16 +229,24 @@ def compute_drift(entries: list[dict[str, Any]],
         }
 
     features = {
-        name: _feature_drift(entries, name, baseline.get("features", {}).get(name, {}))
+        name: _feature_drift(
+            entries, name,
+            baseline.get("features", {}).get(name, {}),
+            min_samples,
+        )
         for name in FEATURES
     }
-    risk = _risk_drift(entries, baseline)
+    risk = _risk_drift(entries, baseline, min_samples)
 
     worst = "stable"
     order = {"stable": 0, "moderate": 1, "drift": 2}
+    # insufficient_data slices are reported but never escalate status.
     for d in list(features.values()) + [risk]:
         if order.get(d["status"], 0) > order[worst]:
             worst = d["status"]
+    slices = list(features.values()) + [risk]
+    if all(d["status"] == "insufficient_data" for d in slices):
+        worst = "insufficient_data"
 
     return {
         "status": worst,

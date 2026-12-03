@@ -94,4 +94,27 @@ def test_kustomization_resources_exist():
         (K8S_DIR / "kustomization.yaml").read_text(encoding="utf-8")
     )
     for res in kust["resources"]:
-        assert (K8S_DIR / res).exists(), res
+        path = K8S_DIR / res
+        # Resources may be files or kustomize bases (directories with
+        # their own kustomization.yaml, e.g. ../../backend/db/init).
+        assert path.exists(), res
+        if path.is_dir():
+            assert (path / "kustomization.yaml").exists(), res
+
+
+def test_no_secret_in_applied_manifests():
+    """Credentials are provisioned out-of-band — verify against the
+    kustomization resource list itself so a file skipped by the test
+    loader cannot smuggle a Secret into the applied set."""
+    kust = yaml.safe_load(
+        (K8S_DIR / "kustomization.yaml").read_text(encoding="utf-8")
+    )
+    assert "secret.example.yaml" not in kust["resources"]
+    # And no applied file may itself define a Secret.
+    for res in kust["resources"]:
+        path = K8S_DIR / res
+        files = [path] if path.is_file() else sorted(path.glob("*.yaml"))
+        for f in files:
+            for doc in yaml.safe_load_all(f.read_text(encoding="utf-8")):
+                if doc:
+                    assert doc.get("kind") != "Secret", f"{f}: Secret applied"

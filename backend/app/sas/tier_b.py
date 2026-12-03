@@ -32,7 +32,11 @@ from app.sas.tier_a import (
     P1_FALLBACK,
     TierAScorer,
 )
-from app.sas.viya_rest import ViyaRestAdapter
+from app.sas.viya_rest import (
+    ViyaRestAdapter,
+    validate_viya_base_url,
+    validate_viya_paths,
+)
 
 _MODEL_ID = "sepsis-tier-b-viya"
 
@@ -51,23 +55,28 @@ class TierBViyaScorer:
     ) -> None:
         self.settings = settings
         self.alert_threshold = settings.tier_a_alert_threshold
-        if adapter is not None:
-            # Test/DI path: an injected adapter is authoritative even
-            # when env config is absent.
-            self._adapter = adapter
-            self._init_error = None
-            return
-        self._adapter: ViyaRestAdapter | None = None
+        # An injected adapter is used as-is (tests/DI). Otherwise a fresh
+        # ViyaRestAdapter — and its httpx.AsyncClient — is created inside
+        # each asyncio.run scope and closed before it returns: pooled
+        # keep-alive connections must never outlive the event loop that
+        # created them.
+        self._injected_adapter = adapter
         self._init_error: str | None = None
-        if settings.sas_viya_base_url and settings.sas_viya_user_token:
-            try:
-                self._adapter = ViyaRestAdapter(settings)
-            except (RuntimeError, ValueError) as exc:
-                self._init_error = str(exc)
+        if adapter is None:
+            if settings.sas_viya_base_url and settings.sas_viya_user_token:
+                try:
+                    validate_viya_base_url(settings)
+                    validate_viya_paths(settings)
+                except (RuntimeError, ValueError) as exc:
+                    self._init_error = str(exc)
+            else:
+                self._init_error = (
+                    "SAS_VIYA_BASE_URL / SAS_VIYA_USER_TOKEN not configured"
+                )
 
     @property
     def configured(self) -> bool:
-        return self._adapter is not None
+        return self._injected_adapter is not None or self._init_error is None
 
     @property
     def available(self) -> bool:
@@ -75,18 +84,30 @@ class TierBViyaScorer:
 
     @property
     def unavailable_reason(self) -> str | None:
-        if self._adapter is not None:
+        if self.configured:
             return None
-        if self._init_error:
-            return self._init_error
-        return "SAS_VIYA_BASE_URL / SAS_VIYA_USER_TOKEN not configured"
+        return self._init_error or "not configured"
+
+    def _call(self, coro):
+        """Run `coro` on a fresh adapter owned by this call."""
+        if self._injected_adapter is not None:
+            return coro(self._injected_adapter)
+
+        async def _run():
+            adapter = ViyaRestAdapter(self.settings)
+            try:
+                return await coro(adapter)
+            finally:
+                await adapter.aclose()
+
+        return _run()
 
     def health(self) -> bool:
         """Best-effort CAS reachability probe (short timeout)."""
-        if self._adapter is None:
+        if not self.configured:
             return False
         try:
-            return asyncio.run(self._adapter.health())
+            return asyncio.run(self._call(lambda a: a.health()))
         except Exception:
             return False
 
@@ -141,7 +162,7 @@ class TierBViyaScorer:
             result["latency_ms"] = round((time.perf_counter() - start) * 1000, 3)
             return result
 
-        if self._adapter is None:
+        if not self.configured:
             result = self._unavailable(self.unavailable_reason or "not configured")
             result["latency_ms"] = round((time.perf_counter() - start) * 1000, 3)
             return result
@@ -151,7 +172,11 @@ class TierBViyaScorer:
             "features": {k: coerced[k] for k in FEATURE_ORDER},
         }
         try:
-            scored = asyncio.run(self._score_async(row))
+            scored = asyncio.run(
+                self._call(
+                    lambda a: self._score_row(a, row)
+                )
+            )
         except Exception as exc:
             result = self._unavailable(str(exc)[:300])
             result["latency_ms"] = round((time.perf_counter() - start) * 1000, 3)
@@ -178,8 +203,11 @@ class TierBViyaScorer:
         })
         return result
 
-    async def _score_async(self, row: dict[str, Any]) -> ScoreResult:
-        results = await self._adapter.score_batch(  # type: ignore[union-attr]
+    @staticmethod
+    async def _score_row(
+        adapter: ViyaRestAdapter, row: dict[str, Any]
+    ) -> ScoreResult:
+        results = await adapter.score_batch(
             [row], task="sepsis_early_warning"
         )
         return results[0]

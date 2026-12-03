@@ -56,6 +56,14 @@ class HotPathScorer:
         )
         self.tier_b = TierBViyaScorer(settings)
         self.alert_threshold = settings.tier_a_alert_threshold
+        # Circuit breaker for Tier-B: a sustained Viya outage must not
+        # add sas_call_timeout_ms to every request before falling
+        # through to Tier-A. Breaker state is per-process; the scorer is
+        # a singleton on app.state so this is effectively global.
+        self._tier_b_failures = 0
+        self._tier_b_open_until = 0.0
+        self._tier_b_threshold = settings.sas_breaker_failure_threshold
+        self._tier_b_reset_s = settings.sas_breaker_reset_timeout_s
 
     # -- status ------------------------------------------------------------
 
@@ -104,6 +112,26 @@ class HotPathScorer:
             "latency_ms": 0.0,
         }
 
+    def _tier_b_failure(self) -> None:
+        self._tier_b_failures += 1
+        if self._tier_b_failures >= self._tier_b_threshold:
+            self._tier_b_open_until = time.monotonic() + self._tier_b_reset_s
+            log.warning(
+                "tier_b circuit opened for %.0fs after %d failures",
+                self._tier_b_reset_s, self._tier_b_failures,
+            )
+
+    def _tier_b_outcome(self, result: dict[str, Any]) -> None:
+        """Account an accepted Tier-B result: real scores and
+        input-driven fallbacks (missing vitals) are healthy; only
+        tier_b_unavailable results count toward the breaker."""
+        reason = str(result.get("fallback_reason", ""))
+        if result.get("fallback") and reason.startswith("tier_b_unavailable"):
+            self._tier_b_failure()
+        else:
+            self._tier_b_failures = 0
+            self._tier_b_open_until = 0.0
+
     def score(
         self, vitals: dict[str, Any], patient_token: str | None = None
     ) -> dict[str, Any]:
@@ -112,21 +140,41 @@ class HotPathScorer:
         def _elapsed() -> float:
             return round((time.perf_counter() - start) * 1000, 3)
 
-        # Tier-B first when the mode allows it. In `auto` a flagged
-        # fallback (Viya down / incomplete vitals) is not accepted —
-        # Tier-A gets the request instead. In `tier_b` mode whatever
-        # Tier-B returns is final: real score or honestly-flagged
-        # fallback priors.
+        # Tier-B first when the mode allows it and the breaker is
+        # closed. In `auto` a flagged fallback (Viya down / incomplete
+        # vitals) is not accepted — Tier-A gets the request instead. In
+        # `tier_b` mode whatever Tier-B returns is final: real score or
+        # honestly-flagged fallback priors.
+        tier_b_open = time.monotonic() < self._tier_b_open_until
         if self.mode in {"auto", "tier_b"} and self.tier_b.configured:
-            try:
-                result = self.tier_b.score(vitals, patient_token=patient_token)
-            except Exception as exc:  # noqa: BLE001 — degrade, never 500 the hot path
-                log.warning("tier_b scoring raised: %s", exc)
-                result = None
-            if result is not None and (self.mode == "tier_b" or not result.get("fallback")):
-                result.setdefault("scoring_tier", "tier_b")
-                result["latency_ms"] = _elapsed()
-                return result
+            if tier_b_open:
+                if self.mode == "tier_b":
+                    fallback = self._unavailable_fallback(
+                        "tier_b circuit open — Viya unreachable"
+                    )
+                    fallback["latency_ms"] = _elapsed()
+                    return fallback
+            else:
+                try:
+                    result = self.tier_b.score(
+                        vitals, patient_token=patient_token
+                    )
+                except Exception as exc:  # noqa: BLE001 — degrade, never 500
+                    log.warning("tier_b scoring raised: %s", exc)
+                    result = None
+                if result is not None and (
+                    self.mode == "tier_b" or not result.get("fallback")
+                ):
+                    self._tier_b_outcome(result)
+                    result.setdefault("scoring_tier", "tier_b")
+                    result["latency_ms"] = _elapsed()
+                    return result
+                # auto + flagged fallback, or tier_b exception → count
+                # only genuine Viya failures toward the breaker.
+                if result is None or str(
+                    result.get("fallback_reason", "")
+                ).startswith("tier_b_unavailable"):
+                    self._tier_b_failure()
 
         if self.mode in {"auto", "tier_a"} and self.tier_a.available:
             try:

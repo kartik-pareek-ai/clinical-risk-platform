@@ -48,4 +48,11 @@ spec:
       - { key: app, operator: In, values: [postgres, redis] }
   policyTypes: ["Ingress"]
   ingress:
-    - ports: [{ port: 5432 }, { port: 6379 }]
+    # Only the application workloads may reach the data tier — an
+    # omitted `from` would allow any pod in any namespace that can
+    # route here.
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [api, relay, worker] }
+      ports: [{ port: 5432 }, { port: 6379 }]

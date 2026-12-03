@@ -32,14 +32,14 @@ async def sepsis_drift(
         ) from exc
 
     auditor = ScoreAuditor(settings.score_audit_log_path)
-    # read_tail parses only the file tail; 64 MiB comfortably covers
-    # `window` entries even with large FHIR vitals payloads.
-    entries = await asyncio.to_thread(auditor.read_tail, 64 * 1024 * 1024)
-    tenant_entries = [
-        e for e in entries if e.get("tenant_id") == principal.tenant_id
-    ]
-    tenant_entries.sort(key=lambda e: str(e.get("ts", "")))
-    windowed = tenant_entries[-window:]
+    # Scan backward until the tenant's `window` is collected (bounded
+    # by a 256 MiB scan budget) — other tenants' traffic must not
+    # displace this tenant's history.
+    windowed = await asyncio.to_thread(
+        auditor.read_tail_filtered,
+        lambda e: e.get("tenant_id") == principal.tenant_id,
+        window,
+    )
 
     report = drift_mod.compute_drift(
         windowed, baseline, min_samples=settings.drift_min_samples

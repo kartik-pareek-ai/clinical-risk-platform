@@ -6,19 +6,13 @@ namespace: clinical-risk
 resources:
   - namespace.yaml
   - configmap.yaml
+  # db-init base lives beside the init scripts (kustomize roots may
+  # only reference files inside themselves — bases may live elsewhere).
+  - ../../backend/db/init
   - data.yaml
   - backend.yaml
   - frontend.yaml
   - networkpolicy.yaml
-
-# DB init scripts ship as a ConfigMap so first-boot Postgres creates
-# the app/audit_writer/phi_reader roles and the full schema.
-configMapGenerator:
-  - name: db-init
-    files:
-      - 01-roles.sh=../../backend/db/init/01-roles.sh
-      - 02-schema.sql=../../backend/db/init/02-schema.sql
-      - 03-outbox.sql=../../backend/db/init/03-outbox.sql
 
 # Container images — build & push with the names below, then deploy:
 #   kubectl apply -k deploy/k8s

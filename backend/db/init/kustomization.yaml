@@ -1,0 +1,12 @@
+# Kustomize base — packages the Postgres init scripts as the db-init
+# ConfigMap consumed by deploy/k8s/data.yaml. Kept beside the scripts
+# so compose and k8s share one canonical copy.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+configMapGenerator:
+  - name: db-init
+    files:
+      - 01-roles.sh
+      - 02-schema.sql
+      - 03-outbox.sql

@@ -35,7 +35,9 @@ docker build -f frontend/Dockerfile -t ghcr.io/kartik-pareek-ai/clinical-risk-pl
 docker push ghcr.io/kartik-pareek-ai/clinical-risk-platform-api:latest
 docker push ghcr.io/kartik-pareek-ai/clinical-risk-platform-web:latest
 
-# 2. Create the secrets Secret (see secret.example.yaml for the full key list):
+# 2. Create the namespace, then the secrets Secret
+#    (see secret.example.yaml for the full key list):
+kubectl apply -f deploy/k8s/namespace.yaml
 kubectl -n clinical-risk create secret generic clinical-risk-secrets \
   --from-literal=POSTGRES_PASSWORD=... --from-literal=POSTGRES_APP_PASSWORD=... \
   --from-literal=POSTGRES_AUDIT_PASSWORD=... --from-literal=REDIS_PASSWORD=... \

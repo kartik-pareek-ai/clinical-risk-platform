@@ -8,7 +8,11 @@ metadata:
   name: auditlogs
   namespace: clinical-risk
 spec:
-  accessModes: ["ReadWriteOnce"]
+  # ReadWriteMany: two api replicas may land on different nodes, so the
+  # claim must support concurrent attachment (EFS/NFS/Filestore or
+  # similar). On single-node clusters (e.g. local-path) scale api to 1
+  # or accept that both replicas share one node's volume.
+  accessModes: ["ReadWriteMany"]
   resources:
     requests:
       storage: 5Gi
