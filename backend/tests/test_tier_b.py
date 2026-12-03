@@ -101,6 +101,110 @@ def test_tier_b_health_unconfigured():
     assert scorer.health() is False
 
 
+def _scorer_with_app(app, **kw) -> TierBViyaScorer:
+    settings = _settings(**kw)
+    client = httpx.AsyncClient(
+        base_url=settings.sas_viya_base_url,
+        transport=httpx.ASGITransport(app=app),
+        timeout=settings.sas_call_timeout_ms / 1000,
+    )
+    return TierBViyaScorer(settings, adapter=ViyaRestAdapter(settings, client=client))
+
+
+def test_tier_b_auth_failure_returns_flagged_fallback():
+    """A 401/403 from Viya (expired or rejected bearer token) must
+    surface as a flagged fallback, never an exception to the caller."""
+
+    async def deny(scope, receive, send):
+        await send({"type": "http.response.start", "status": 401,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    scorer = _scorer_with_app(deny)
+    result = scorer.score(HIGH_RISK)
+    assert result["fallback"] is True
+    assert result["fallback_reason"].startswith("tier_b_unavailable")
+    assert result["P_SEPSIS_ONSET1"] == pytest.approx(0.026)
+    assert result["P_SEPSIS_ONSET0"] == pytest.approx(0.974)
+    assert scorer.health() is False
+
+
+def test_tier_b_timeout_returns_flagged_fallback():
+    """A hung Viya endpoint must hit the configured call timeout and
+    degrade to flagged priors instead of blocking the hot path.
+
+    Uses a real TCP sink that accepts connections but never responds —
+    ASGITransport does not enforce httpx timeouts, so an in-process
+    app cannot exercise this path."""
+    import socket
+    import threading
+    import time
+
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    port = srv.getsockname()[1]
+    stop = threading.Event()
+
+    def sink():
+        srv.settimeout(0.5)
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            conn.settimeout(0.2)
+            # Hold the connection open without ever responding for a
+            # fixed period — a socket.timeout while reading just means
+            # "still silent", not "peer went away".
+            deadline = time.monotonic() + 3.0
+            try:
+                while time.monotonic() < deadline and not stop.is_set():
+                    try:
+                        if not conn.recv(4096):
+                            break
+                    except socket.timeout:
+                        continue
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    thread = threading.Thread(target=sink, daemon=True)
+    thread.start()
+
+    try:
+        settings = _settings(
+            sas_viya_base_url=f"http://127.0.0.1:{port}",
+            sas_call_timeout_ms=200,
+        )
+        # Real HTTP client (no ASGI transport) so timeouts apply.
+        client = httpx.AsyncClient(
+            base_url=settings.sas_viya_base_url,
+            headers={"Authorization": "Bearer test-token"},
+            timeout=settings.sas_call_timeout_ms / 1000,
+        )
+        scorer = TierBViyaScorer(
+            settings, adapter=ViyaRestAdapter(settings, client=client)
+        )
+        start = time.perf_counter()
+        result = scorer.score(HIGH_RISK)
+        elapsed = time.perf_counter() - start
+        assert result["fallback"] is True
+        assert result["fallback_reason"].startswith("tier_b_unavailable")
+        # The 200 ms client timeout must end the call well before the
+        # sink's 3 s hold — a closed-connection error would also produce
+        # a fallback, so only the elapsed bound proves a timeout fired.
+        assert elapsed < 1.5
+    finally:
+        stop.set()
+        srv.close()
+        thread.join(timeout=5)
+
+
 def test_tier_b_sequential_scores_real_http(tmp_path):
     """Regression: the cached scorer must not reuse an httpx.AsyncClient
     across asyncio.run event loops. Two sequential scores against a
