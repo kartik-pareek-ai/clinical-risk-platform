@@ -1,9 +1,62 @@
 # Clinical Risk & Patient Deterioration Platform
 
+[![CI](https://github.com/kartik-pareek-ai/clinical-risk-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/kartik-pareek-ai/clinical-risk-platform/actions/workflows/ci.yml)
+
 Multi-tenant healthcare analytics and clinical decision support platform.
 Real-time sepsis early-warning and 30-day readmission risk scoring with
 explainable-AI reason codes, built for HIPAA / GDPR / FDA 21 CFR Part 11
 environments.
+
+## What it does
+
+- **Synchronous risk scoring** — `POST /api/v1/score` and
+  `POST /api/v1/fhir/score` return the exact SAS Model Manager output
+  contract (`P_SEPSIS_ONSET0/1`, `EM_EVENTPROBABILITY`, `EM_PROBABILITY`,
+  `I_SEPSIS_ONSET`, `EM_CLASSIFICATION`) plus `TIER_A_ALERT`, per-vital
+  explainability, and a `request_id` on every call.
+- **Two-tier scoring** — Tier-A runs a local ONNX Runtime model
+  (a scikit-learn baseline trained by `models/export_onnx.py`, or a
+  SAS-exported artifact dropped in at the same path); Tier-B performs
+  live SAS Viya/CAS scoring with a
+  circuit breaker and safe fallback to the SAS export priors
+  (`0.974` / `0.026`) — it never fabricates a score.
+- **FHIR R4 native** — ingests `Bundle`/`Observation` resources with
+  LOINC-coded vitals and returns FHIR `RiskAssessment` resources
+  alongside the SAS payload.
+- **Enterprise dashboard** — React + TypeScript clinical triage UI:
+  live vitals scorer with clinical presets, risk/explainability panel,
+  audit feed, and system health.
+- **Drift monitoring** — `GET /api/v1/drift/sepsis` compares recent
+  scoring vitals and alert rates against a training baseline (PSI +
+  z-shift) and reports `stable | moderate | drift | insufficient_data`.
+- **Compliance-grade audit** — append-only, hash-chained Postgres audit
+  log (21 CFR Part 11), PHI tokenization, per-tenant RLS, envelope
+  encryption with pluggable KMS, and a structured JSONL scoring-audit
+  trail.
+- **Production-ready packaging** — Docker Compose for local dev and a
+  hardened Kubernetes/kustomize bundle (non-root, read-only rootfs,
+  probes, NetworkPolicy, resource limits).
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| API | Python 3.12, FastAPI, asyncpg, redis-py, ONNX Runtime, httpx |
+| Data | PostgreSQL 16 (RLS, hash-chained audit), Redis 7 (streams/outbox) |
+| ML | scikit-learn → skl2onnx pipeline; SAS Viya/CAS REST (Tier-B) |
+| Interop | HL7 FHIR R4, LOINC-coded vitals, OIDC/JWKS auth |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS |
+| Deploy | Docker Compose, Kubernetes + Kustomize |
+
+## Status
+
+Phases 0–4 are merged to `main`: platform foundations, transactional
+outbox, signed work envelopes, KMS rotation, log scrubber, Viya mock,
+Tier-A ONNX training/export + scoring service, FHIR ingestion +
+audit feed + clinical dashboard, Kubernetes manifests, drift
+monitoring, and Tier-B Viya wiring with safe fallback. Live Tier-B
+against a real Viya deployment is the remaining integration step —
+see the Viya note under Phase 4 below.
 
 ## Architecture at a glance
 
