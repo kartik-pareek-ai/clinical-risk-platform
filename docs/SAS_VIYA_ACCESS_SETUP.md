@@ -62,8 +62,13 @@ Ask the university SAS administrator to confirm/provide **all** of:
 3. Whether **CAS access is enabled for API clients** (not just Studio
    users) — `cas-shared-default-http` actionset permissions.
 4. Whether the account can publish to **Model Manager** and expose the
-   model artifact (separate from scoring — the scorer only needs the
-   published `.astore` name in CAS).
+   model artifact (separate from scoring). The scorer also needs the
+   published `.astore` name in CAS **and** a scoring action compatible
+   with the adapter's payload (`model` + `outTable` fields). The
+   adapter default is `astin/runAstinScore` — **not yet verified
+   against a live Viya tenant**; the tenant may expose a different
+   actionset/action (configurable via `SAS_VIYA_SCORE_ACTIONSET` /
+   `SAS_VIYA_SCORE_ACTION`).
 5. The correct **token endpoint** (e.g.
    `https://<tenant>/SASLogon/oauth/token`) and required scopes/audience.
 6. Network egress allowance from the hosting environment to the Viya
@@ -92,10 +97,14 @@ returns 503 by design.
 >    account token endpoint + credentials?
 > 3. Is `cas-shared-default-http` (CAS actionsets) accessible to API
 >    clients, and which CASLIB should scoring tables use?
-> 4. (Optional, not needed for scoring) Can the model also be published
+> 4. Which scoring actionset/action should the published model be invoked
+>    through (our default is `astin/runAstinScore`), and what request
+>    payload does it expect? If it differs from `model` + `outTable`
+>    inputs, the adapter needs a small change before live scoring.
+> 5. (Optional, not needed for scoring) Can the model also be published
 >    to Model Manager / exposed via `/modelRepository` REST for
 >    lifecycle management?
-> 5. What are the network/egress requirements (IP allowlist, VPN)?
+> 6. What are the network/egress requirements (IP allowlist, VPN)?
 >
 > We do **not** need interactive user credentials — only a service-level
 > token suitable for a backend integration.
