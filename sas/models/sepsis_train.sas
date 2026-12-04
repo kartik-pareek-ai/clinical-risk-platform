@@ -17,14 +17,19 @@
   Prerequisites:
     - CAS session open (default in Studio).
     - CASUSER.SEPSIS_FEATURES: one row per patient-window with columns
-      PATIENT_TOKEN, SPO2, SYSTOLIC_BP, TEMPERATURE, WBC, SEPSIS_ONSET.
+      PATIENT_TOKEN, SPO2, SYSTOLIC_BP, TEMPERATURE, WBC, SEPSIS_ONSET,
+      and (for champion/challenger pairing) WINDOW_ID.
       Build from de-identified FHIR Observation extracts — no direct
       identifiers. See docs/DATA_PROVENANCE.md.
 
   Outputs:
-    - CASUSER.SEPSIS_LR_MODEL     — stored model (PROC PLM restore)
-    - CASUSER.SEPSIS_HOLDOUT      — validation scores (P_SEPSIS_ONSET1)
-    - PROC LOGISTIC listing       — c-statistic sanity check on holdout
+    - SASMODELS.SEPSIS_LR_MODEL  — stored item-store model (PROC PLM
+      restore). Item stores CANNOT live in CASUSER — define the
+      libref before running:
+        libname SASMODELS "/sasfolders/your-folder/models";
+      (any writable SAS-engine library works; WORK is session-only)
+    - CASUSER.SEPSIS_HOLDOUT     — validation scores (P_SEPSIS_ONSET1)
+    - PROC LOGISTIC listing      — c-statistic sanity check on holdout
 
   NOTE: PROC PLM / PROC LOGISTIC CAS execution is version-dependent —
   validate this program once on the target Viya release before relying
@@ -45,33 +50,45 @@ run;
 cas;
 
 /* 2. Patient-level partition ------------------------------------------
-   MD5 digest of PATIENT_TOKEN → deterministic bucket. Every window of
-   a patient lands in the same partition, so the holdout contains no
-   record seen in training. ~80% TRAIN / ~20% VALIDATION. */
+   Sort by PATIENT_TOKEN, then number distinct patients in sort order;
+   every 5th patient goes to VALIDATION (~20%). Because all windows of
+   a patient share PATIENT_TOKEN, they share the same bucket — the
+   holdout contains no record seen in training, and the assignment is
+   deterministic for a given input table. */
+proc sort data=CASUSER.SEPSIS_FEATURES
+          out=CASUSER.SEPSIS_FEATURES_BYPT;
+   by PATIENT_TOKEN;
+run;
+
 data CASUSER.SEPSIS_PARTITION;
-   set CASUSER.SEPSIS_FEATURES;
-   bucket = mod(abs(input(substr(md5(PATIENT_TOKEN),1,8),hex16.)),10);
-   PARTITION = ifc(bucket < 8,'TRAIN','VALIDATION');
-   drop bucket;
+   set CASUSER.SEPSIS_FEATURES_BYPT;
+   by PATIENT_TOKEN;
+   retain patient_seq;
+   length PARTITION $10;
+   if first.PATIENT_TOKEN then patient_seq + 1;
+   PARTITION = ifc(mod(patient_seq,5)=0,'VALIDATION','TRAIN');
 run;
 
 /* 3. Fit champion model on TRAIN only ---------------------------------
    Response SEPSIS_ONSET with event='1' (the sepsis-onset class);
    four continuous vitals — no CLASS statement needed. The fitted
-   model is STORED, not written to a legacy outmodel, so PROC PLM can
-   score unseen data without refitting. */
+   model is STORED as an item store in a SAS-engine library (item
+   stores are not valid CAS members, so CASUSER cannot hold it), so
+   PROC PLM can score unseen data without refitting. */
 proc logistic data=CASUSER.SEPSIS_PARTITION(where=(PARTITION='TRAIN'));
    model SEPSIS_ONSET(event='1') = SPO2 SYSTOLIC_BP TEMPERATURE WBC
         / selection=none;
-   store out=CASUSER.SEPSIS_LR_MODEL;
+   store out=SASMODELS.SEPSIS_LR_MODEL;
 run;
 
 /* 4. Score the UNSEEN validation partition via PROC PLM --------------
-   `predicted=` names the event-probability column explicitly. */
-proc plm restore=CASUSER.SEPSIS_LR_MODEL;
+   `predicted=` names the event-probability column; ILINK writes
+   probabilities (not log-odds) so the 0.5 threshold in step 6 and
+   the drift report compare like-for-like. */
+proc plm restore=SASMODELS.SEPSIS_LR_MODEL;
    score data=CASUSER.SEPSIS_PARTITION(where=(PARTITION='VALIDATION'))
          out=CASUSER.SEPSIS_HOLDOUT
-         predicted=P_SEPSIS_ONSET1;
+         predicted=P_SEPSIS_ONSET1 / ilink;
 run;
 
 /* 5. Holdout discrimination -------------------------------------------
@@ -97,7 +114,7 @@ proc sql;
 quit;
 
 /* 7. Publish to Model Manager ----------------------------------------
-   In Studio UI: Models pane → publish the stored model →
+   In Studio UI: Models pane → publish the stored SASMODELS item →
    Model Manager, project CLINICAL_RISK, version 1.0.0.
    Then run sepsis_export_onnx.sas for the Tier-A artifact. */
 

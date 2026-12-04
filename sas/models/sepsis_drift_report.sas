@@ -67,18 +67,19 @@ quit;
 /* 2. z-shift per feature: (mean_current - mean_base) / std_base ------
    Cross join the two one-row stat tables and emit one row per vital. */
 data CASUSER.DRIFT_ZSHIFT;
-   set CASUSER.DRIFT_BASELINE_STATS(keep=n
+   set CASUSER.DRIFT_BASELINE_STATS(
          rename=(n=base_n spo2_mean=base_spo2_mean
                  spo2_std=base_spo2_std sysbp_mean=base_sysbp_mean
                  sysbp_std=base_sysbp_std temp_mean=base_temp_mean
                  temp_std=base_temp_std wbc_mean=base_wbc_mean
                  wbc_std=base_wbc_std));
-   set CASUSER.DRIFT_CURRENT_STATS(keep=n
+   set CASUSER.DRIFT_CURRENT_STATS(
          rename=(n=cur_n spo2_mean=cur_spo2_mean
                  spo2_std=cur_spo2_std sysbp_mean=cur_sysbp_mean
                  sysbp_std=cur_sysbp_std temp_mean=cur_temp_mean
                  temp_std=cur_temp_std wbc_mean=cur_wbc_mean
                  wbc_std=cur_wbc_std));
+   length feature $32 zshift 8;
    if base_n>0 and cur_n>0 then do;
       feature='SPO2';
       zshift = (cur_spo2_mean - base_spo2_mean) / base_spo2_std;
@@ -123,8 +124,12 @@ quit;
    WINDOW_ID (the same patient can contribute multiple scoring
    windows). A PATIENT_TOKEN-only join would fan out into a
    cross-product and inflate n_paired / corrupt mean_abs_score_delta.
-   The challenger table must carry P_CHALLENGER, PATIENT_TOKEN and
-   WINDOW_ID. */
+   WINDOW_ID is part of the SEPSIS_FEATURES contract (see
+   sepsis_train.sas prerequisites); SEPSIS_HOLDOUT inherits it from
+   the scored partition. The challenger table must carry P_CHALLENGER,
+   PATIENT_TOKEN and WINDOW_ID. If WINDOW_ID is absent the join
+   fails loudly — add the column upstream rather than relaxing the
+   key (a token-only join silently corrupts the metric). */
 %macro challenger_compare(challenger_table);
    proc sql;
       create table CASUSER.DRIFT_CHALLENGER as
