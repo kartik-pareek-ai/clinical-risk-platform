@@ -6,21 +6,21 @@ VERIFIED against Viya LTS 2026.03 (vfl-033.engage.sas.com):
   - CAS action `astore.score` exists (SAS Studio)    → works there
 
 TRANSPORT (CAS REST v4, per developer.sas.com/rest-apis/cas-v4):
-  POST {prefix}cas/sessions                          → session id
+  POST {prefix}cas/sessions                          → {"value":{"session":id}}
   PUT  {prefix}cas/sessions/{id}/actions/table.upload→ CSV body,
        action args in the JSON-Parameters header
+       ({caslib, casOut:{name,caslib,replace}, importOptions:{fileType}})
   POST {prefix}cas/sessions/{id}/actions/{set}.{act} → JSON args
-  GET  {prefix}cas/tables/{caslib}/{name}            → scored rows
+  POST {prefix}cas/sessions/{id}/actions/table.fetch→ scored rows
   POST {prefix}cas/sessions/{id}/actions/table.delete→ cleanup
-  DELETE {prefix}cas/sessions/{id}                   → session teardown
+  DELETE {prefix}cas/sessions/{id}?command=endSession → teardown
 
 STILL UNVERIFIED (documented in docs/SAS_VIYA_ACCESS_SETUP.md):
   - `astore.score` argument names (`model`, `table`, `casOut`,
     `copyVars`) — best-guess per CAS action conventions; override via
     SAS_VIYA_ASTORE_NAME / SAS_VIYA_SCORE_EXTRA_ARGS if the tenant
     differs.
-  - The table-data readback path and the exact JSON-Parameters schema
-    for `table.upload`.
+  - `table.fetch` result nesting and the `count` parameter name.
   - Service-level (client_credentials) auth — advertised by the OAuth
     discovery doc but no usable client confirmed.
   - `astin/runAstinScore` — confirmed UNAVAILABLE on this tenant;
@@ -36,6 +36,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import math
 import time
 import uuid
@@ -46,6 +47,8 @@ import httpx
 
 from app.config import Settings
 from app.sas.base import ScoreResult, risk_band
+
+log = logging.getLogger(__name__)
 
 # Output columns probed, in priority order, when a CAS scoring table is
 # read back. P_SEPSIS_ONSET1 is the SAS export's event probability and
@@ -176,10 +179,16 @@ class ViyaRestAdapter:
         resp = await self._client.post(self._cas("/sessions"), json={})
         _check_cas_response(resp, "session create")
         body = resp.json()
-        sid = body.get("id") or body.get("sessionId")
-        if not sid:
+        # CAS v4 wraps results: {"value": {"session": "<uuid>"}}; accept
+        # the documented envelope plus flat id/sessionId for safety.
+        value = body.get("value") if isinstance(body, dict) else None
+        sid = (
+            (value.get("session") or value.get("id"))
+            if isinstance(value, dict) else None
+        ) or body.get("id") or body.get("sessionId")
+        if not isinstance(sid, str) or not sid:
             raise RuntimeError(f"CAS session create returned no id: {str(body)[:200]}")
-        return str(sid)
+        return sid
 
     async def _upload_table(
         self, session_id: str, caslib: str, name: str, csv_text: str
@@ -188,9 +197,8 @@ class ViyaRestAdapter:
         the CSV bytes are the request body (fileType=csv)."""
         params = {
             "caslib": caslib,
-            "casOut": f"{caslib}.{name}",
-            "replace": True,
-            "fileType": "csv",
+            "casOut": {"name": name, "caslib": caslib, "replace": True},
+            "importOptions": {"fileType": "csv"},
         }
         resp = await self._client.put(
             self._cas(f"/sessions/{session_id}/actions/table.upload"),
@@ -212,21 +220,39 @@ class ViyaRestAdapter:
         except ValueError:
             return {}
 
-    async def _fetch_rows(self, caslib: str, name: str) -> list[dict[str, Any]]:
-        """Read a CAS table back. The exact v4 data endpoint shape is
-        unverified — accept the common `data`/`items`/`value` envelopes."""
-        resp = await self._client.get(self._cas(f"/tables/{caslib}/{name}"))
-        resp.raise_for_status()
-        body = resp.json()
-        for key in ("data", "items", "value"):
-            rows = body.get(key) if isinstance(body, dict) else None
-            if isinstance(rows, list):
-                return rows
-        if isinstance(body, list):
-            return body
-        raise RuntimeError(
-            f"CAS table readback for {caslib}.{name} returned no row list"
+    @staticmethod
+    def _extract_rows(node: Any, depth: int = 0) -> list[dict[str, Any]] | None:
+        """Find the first list-of-dicts inside a CAS action result.
+        table.fetch returns the table inside results.value; the exact
+        nesting is unverified, so probe the common keys bounded-depth."""
+        if depth > 4 or node is None:
+            return None
+        if isinstance(node, list):
+            return node if all(isinstance(r, dict) for r in node) else None
+        if isinstance(node, dict):
+            for key in ("data", "rows", "items", "value", "table", "results"):
+                found = ViyaRestAdapter._extract_rows(node.get(key), depth + 1)
+                if found is not None:
+                    return found
+        return None
+
+    async def _fetch_rows(
+        self, session_id: str, caslib: str, name: str, n_rows: int
+    ) -> list[dict[str, Any]]:
+        """Read a CAS table back through table.fetch in the owning
+        session — CAS REST v4 has no GET /cas/tables/{caslib}/{name}
+        data endpoint. `count` requests enough rows for the batch."""
+        body = await self._run_action(
+            session_id, "table.fetch",
+            {"caslib": caslib, "table": f"{caslib}.{name}", "count": n_rows},
         )
+        rows = self._extract_rows(body)
+        if rows is None:
+            raise RuntimeError(
+                f"CAS table.fetch for {caslib}.{name} returned no row list: "
+                f"{str(body)[:200]}"
+            )
+        return rows
 
     async def _drop_table(self, session_id: str, caslib: str, name: str) -> None:
         try:
@@ -300,17 +326,28 @@ class ViyaRestAdapter:
             await self._run_action(session_id, action, args)
             latency = (time.perf_counter() - start) * 1000
 
-            # 3. Fetch scores + attribution back.
-            records = await self._fetch_rows(caslib, out_table)
+            # 3. Fetch scores + attribution back via table.fetch.
+            records = await self._fetch_rows(
+                session_id, caslib, out_table, len(rows)
+            )
         finally:
             # 4. Cleanup temporary CAS tables + session — the upload
             # holds clinical inputs, so drop it even on failure.
             for name in (table, out_table):
                 await self._drop_table(session_id, caslib, name)
             try:
-                await self._client.delete(self._cas(f"/sessions/{session_id}"))
-            except httpx.HTTPError:
-                pass
+                # CAS v4 requires command=endSession|cancel|terminate;
+                # a rejected delete must not hide the scoring result.
+                resp = await self._client.delete(
+                    self._cas(f"/sessions/{session_id}"),
+                    params={"command": "endSession"},
+                )
+                if resp.status_code >= 400:
+                    log.warning(
+                        "CAS session cleanup rejected: HTTP %s", resp.status_code
+                    )
+            except httpx.HTTPError as exc:
+                log.warning("CAS session cleanup failed: %s", exc)
 
         # Pair outputs back to inputs by ROW_ID. Every input must have
         # exactly one matching output — a missing or duplicated ROW_ID

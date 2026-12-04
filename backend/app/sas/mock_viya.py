@@ -9,8 +9,8 @@ Endpoints mirrored (CAS REST v4 under the verified ingress prefix):
   POST /cas-shared-default-http/cas/sessions
   PUT  /cas-shared-default-http/cas/sessions/{id}/actions/table.upload
   POST /cas-shared-default-http/cas/sessions/{id}/actions/{set}.{act}
-  GET  /cas-shared-default-http/cas/tables/{caslib}/{table}
-  DELETE /cas-shared-default-http/cas/sessions/{id}
+       (table.delete, table.fetch, astore.score)
+  DELETE /cas-shared-default-http/cas/sessions/{id}?command=endSession
   GET  /modelRepository/models
   GET  /modelRepository/models/{id}
 """
@@ -74,7 +74,8 @@ async def cas_node_names() -> list[str]:
 async def create_session() -> dict[str, Any]:
     sid = str(uuid.uuid4())
     _SESSIONS.add(sid)
-    return {"id": sid}
+    # CAS v4 result envelope: {"value": {"session": "<uuid>"}}
+    return {"value": {"session": sid}}
 
 
 @app.delete(f"{CAS_PREFIX}/sessions/{{session_id}}")
@@ -89,7 +90,14 @@ async def table_upload(session_id: str, request: Request) -> dict[str, Any]:
         return JSONResponse({"status": 1, "log": "unknown session"}, status_code=404)
     params = json.loads(request.headers.get("JSON-Parameters", "{}"))
     caslib = params.get("caslib", "CASUSER")
-    name = str(params.get("casOut", ""))
+    # Documented shape: casOut is an object {name, caslib, replace};
+    # fileType lives under importOptions. Tolerate flat strings too.
+    cas_out = params.get("casOut")
+    if isinstance(cas_out, dict):
+        name = str(cas_out.get("name", ""))
+        caslib = cas_out.get("caslib", caslib)
+    else:
+        name = str(cas_out or "")
     if "." in name:
         name = name.split(".", 1)[1]
     body = (await request.body()).decode("utf-8")
@@ -116,14 +124,22 @@ async def run_action(session_id: str, action_name: str, request: Request) -> dic
         _CAS_TABLES.pop(_qualified(args.get("caslib", "CASUSER"), str(tbl)), None)
         return {"status": 0}
 
+    if action_name == "table.fetch":
+        caslib = args.get("caslib", "CASUSER")
+        tbl = str(args.get("table", ""))
+        count = int(args.get("count", 0) or 0)
+        rows = _CAS_TABLES.get(_qualified(caslib, tbl), [])
+        if count:
+            rows = rows[:count]
+        # table.fetch returns the table inside results.value
+        return {"status": 0, "results": {"value": {"data": rows}}}
+
     if action_name == "astore.score":
         caslib = args.get("caslib", "CASUSER")
+        # Qualified "caslib.name" values pass through _qualified
+        # unchanged — never strip the prefix or the wrong caslib is read.
         in_name = str(args.get("table", ""))
         out_name = str(args.get("casOut", ""))
-        if "." in in_name:
-            in_name = in_name.split(".", 1)[1]
-        if "." in out_name:
-            out_name = out_name.split(".", 1)[1]
         rows = _CAS_TABLES.get(_qualified(caslib, in_name), [])
         scored_rows: list[dict[str, Any]] = []
         for row in rows:
@@ -149,12 +165,6 @@ async def run_action(session_id: str, action_name: str, request: Request) -> dic
 
     return JSONResponse({"status": 1, "log": f"unknown action {action_name}"},
                         status_code=404)
-
-
-@app.get(f"{CAS_PREFIX}/tables/{{caslib}}/{{table_name}}")
-async def get_table(caslib: str, table_name: str) -> dict[str, Any]:
-    rows = _CAS_TABLES.get(_qualified(caslib, table_name), [])
-    return {"data": rows, "rowCount": len(rows), "name": table_name}
 
 
 @app.get("/modelRepository/models")
