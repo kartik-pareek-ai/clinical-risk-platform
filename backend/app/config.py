@@ -37,9 +37,17 @@ class Settings(BaseSettings):
     sas_model_repository_path: str = "/modelRepository"
     sas_viya_model_version: str = ""        # reported as model_version on Tier-B scores
     sas_viya_astore_name: str = ""          # e.g. _9D11BA83DF49408F968B79D4986B2.astore
-    sas_viya_score_actionset: str = "astin"
-    sas_viya_score_action: str = "runAstinScore"
+    # CAS REST v4 scoring action, expressed as "actionset.action".
+    # astin/runAstinScore is confirmed UNAVAILABLE on the Viya for
+    # Learners tenant — default targets astore.score, verified to
+    # exist in SAS Studio on that tenant.
+    sas_viya_score_actionset: str = "astore"
+    sas_viya_score_action: str = "score"
     sas_viya_score_caslib: str = "CASUSER"
+    # Optional JSON object merged into the score action args last —
+    # escape hatch for tenant-specific astore.score argument names
+    # while the live payload contract is still being verified.
+    sas_viya_score_extra_args: str = ""
 
     scoring_adapter: str = "mock"  # mock | onnx | viya_rest
     # Synchronous hot path (/api/v1/score, /api/v1/fhir/score):
