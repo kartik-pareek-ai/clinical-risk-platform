@@ -44,7 +44,14 @@ class ScoringAdapter(Protocol):
 
 
 def feature_hash(features: dict[str, Any]) -> str:
-    canonical = repr(sorted((features or {}).items()))
+    """Stable provenance hash — canonical JSON (sorted keys, compact
+    separators), same construction as the audit payload hash so hashes
+    reproduce across processes and Python versions."""
+    import json
+
+    canonical = json.dumps(
+        features or {}, sort_keys=True, separators=(",", ":"), default=str
+    )
     return hashlib.sha256(canonical.encode()).hexdigest()[:32]
 
 

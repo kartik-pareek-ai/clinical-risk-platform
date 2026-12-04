@@ -162,6 +162,18 @@ def test_score_rejects_non_object_body(client):
     assert resp.status_code == 400
 
 
+def test_score_rejects_oversized_body(client):
+    """A score request is a handful of vitals — bodies over the shared
+    5 MiB cap are rejected before JSON parsing."""
+    c, _ = client
+    resp = c.post(
+        "/api/v1/score",
+        content=b'{"pad":"' + b"x" * (6 * 1024 * 1024) + b'"}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 413
+
+
 def test_real_scorer_artifact_if_present(tmp_path):
     """Exercise the real ONNX path when models/sepsis_tier_a.onnx exists
     (local dev / after export_onnx.py). Skipped in CI."""

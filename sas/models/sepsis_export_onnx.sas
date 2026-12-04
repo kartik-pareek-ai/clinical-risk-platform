@@ -35,5 +35,10 @@
    The scorer input contract is exactly 4 float32 features in the order
    above — verify metadata.json matches before building. */
 
+/* Verify the fitted outmodel exists in CAS before exporting ------------ */
+proc casutil;
+   table tableDetails caslib=CASUSER name=SEPSIS_LR_OUTMODEL;
+run;
+
 %put NOTE: Export the champion via Model Manager UI (Models → Export → ONNX).;
 %put NOTE: Mount the artifact at ONNX_SEPSIS_MODEL_PATH on the worker.;

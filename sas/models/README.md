@@ -1,17 +1,33 @@
-# SAS Model Scripts — Phase 2
+# SAS Model Scripts
 
 CASL programs that run inside **SAS Studio** / **SAS Model Studio** on
-your Viya environment. They train the Sepsis Early Warning champion model,
-publish it to Model Manager, export ONNX/ASTORE artifacts, and produce
-drift + feature-attribution reports.
+a SAS Viya deployment with an open CAS session. They train the Sepsis
+Early Warning champion model, publish it to Model Manager, export the
+ONNX artifact for the Tier-A hot path, and produce drift summaries.
 
-| Script | Purpose |
-|---|---|
-| `sepsis_train.sas` | Train champion sepsis model on vitals+labs feature table, register in Model Manager |
-| `sepsis_export_onnx.sas` | Export champion as ONNX for the Tier A hot path |
-| `sepsis_drift_report.sas` | PSI/feature-drift report for champion-challenger monitoring |
+| Script | Purpose | Executable? |
+|---|---|---|
+| `sepsis_train.sas` | Patient-level TRAIN/VALIDATION split → PROC LOGISTIC champion on the 4-vital contract → holdout scoring + AUC sanity check | Yes |
+| `sepsis_export_onnx.sas` | ONNX export runbook — Model Manager UI or Model Repository REST; includes a CAS-side existence check | Runbook + check |
+| `sepsis_drift_report.sas` | Per-feature z-shift + alert-rate delta vs baseline; PSI/KS deferred to Model Studio or the platform's `/api/v1/drift/sepsis` | Yes |
 
-Run order: `sepsis_train.sas` → `sepsis_export_onnx.sas` → deploy artifact
-to the scoring worker's model volume (`ONNX_SEPSIS_MODEL_PATH`).
+## Contract (must match the platform exactly)
 
-> Scripts land in Phase 2 once the Viya feature table contract is frozen.
+- **Response:** `SEPSIS_ONSET` (0/1) — appears left of `MODEL`, never in `CLASS`.
+- **Predictors:** exactly `SPO2`, `SYSTOLIC_BP`, `TEMPERATURE`, `WBC`
+  (the `dmcas_scoreinputs.json` contract — 4 float32 columns, in that order).
+- **Input table:** `CASUSER.SEPSIS_FEATURES` with `PATIENT_TOKEN` for
+  leakage-free partitioning — see `docs/DATA_PROVENANCE.md`.
+
+## Run order
+
+1. Load `SEPSIS_FEATURES` into CAS (see step 1 of `sepsis_train.sas`).
+2. `sepsis_train.sas` → verify `CASUSER.SEPSIS_HOLDOUT` metrics.
+3. Publish `SEPSIS_LR_OUTMODEL` in Model Manager (project `CLINICAL_RISK`).
+4. `sepsis_export_onnx.sas` → place artifact at
+   `models/sepsis_tier_a.onnx` **before** `docker compose build`.
+5. `sepsis_drift_report.sas` weekly, or rely on `GET /api/v1/drift/sepsis`.
+
+> Model promotion is a human approval step in SAS Model Manager — there
+> is intentionally **no** `/api/v1/admin/models/promote` endpoint yet
+> (tracked in `docs/PRODUCTION_GAP_ANALYSIS.md`, finding B3).
