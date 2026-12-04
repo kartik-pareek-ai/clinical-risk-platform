@@ -23,21 +23,26 @@ but **backend REST scoring against this tenant is not yet verified**.
 | Compute Contexts API + compute session creation | Accessible |
 | Scoring artifact | `CASUSER.SEPSIS_CHAMPION_ASTORE` exists; `astore.describe` lists **5 inputs: `HEART_RATE`, `RESPIRATORY_RATE`, `SPO2`, `SYSTOLIC_BP`, `TEMPERATURE`** |
 | CAS scoring (SAS Studio) | `astore.score` executed successfully on 3 synthetic rows → `CASUSER.SEPSIS_TEST_SCORED` |
+| CAS REST reachability | **CONFIRMED** — fresh Bearer token → HTTP 200 on `GET /cas-shared-default-http/cas/nodeNames` |
+| Scoring action availability | `astore.score` exists (Studio-verified); **`astin` actionset UNAVAILABLE** — adapter defaults now target `astore.score` |
 
 ## Explicitly NOT yet verified
 
-- Whether `astin/runAstinScore` (the adapter's default action) **exists** on
-  this tenant, and what the actual supported CAS REST scoring
-  action/payload is (`SAS_VIYA_SCORE_ACTIONSET` / `SAS_VIYA_SCORE_ACTION`
-  are configurable for exactly this reason).
 - Whether **service-level** OAuth — client-credentials or JWT-bearer for a
   non-interactive backend — is supported, vs. the interactive token flow
-  already proven.
-- **CAS REST scoring** (`cas-shared-default-http` action transactions)
-  using the authenticated API context. SAS Studio `astore.score`
-  success is *not* evidence of REST scoring — it is a different transport.
-  CAS REST attempts so far return **404**, meaning the base path is
-  wrong — see "CAS REST routing" below before retrying.
+  already proven. `client_credentials` is *advertised* by the OAuth
+  discovery document at `/SASLogon/oauth/token`; a usable registered
+  client is NOT confirmed.
+- **`astore.score` REST payload** — the action exists (Studio-verified),
+  but its REST argument names (`model`, `table`, `casOut`, `copyVars`)
+  are best-guess per CAS conventions. `ViyaRestAdapter` now targets
+  `POST /cas/sessions/{id}/actions/astore.score` (CAS REST v4) and
+  merges `SAS_VIYA_SCORE_EXTRA_ARGS` (JSON) last as an operator escape
+  hatch. Verify argument names via `GET .../cas/actions/astore.score`
+  (parameter definitions) before live scoring.
+- **Table upload/readback shapes** — `table.upload` (CSV body +
+  `JSON-Parameters` header) and `/cas/tables/{caslib}/{name}` readback
+  follow the CAS REST v4 spec but are unexercised on this tenant.
 - **Model Repository REST** access (`/modelPublicationModels` etc.) and any
   network egress restrictions on the tenant.
 - Token lifetime/refresh semantics for any service credential.
@@ -65,60 +70,41 @@ until the contract is aligned.
 | Deployment | SAS Viya for Learners (`vfl-*.engage.sas.com`) — university-affiliated account, LTS 2026.03 |
 | Auth for interactive use | **OAuth Bearer tokens work** in an interactive context |
 | Standalone/machine-to-machine tokens | **Unverified** — client-credentials and JWT-bearer support unknown on this tenant |
-| CAS REST (`cas-shared-default-http`) | Actionsets reachable in principle; scoring action/payload unverified |
+| CAS REST (`cas-shared-default-http`) | **Reachability CONFIRMED** — `/cas/nodeNames` → 200 with Bearer. Action payload unverified |
+| Scoring action | `astore.score` exists (Studio-verified); **`astin` actionset UNAVAILABLE** — adapter defaults now target `astore.score` |
 | Model Manager / Model Repository | UI access exists in Studio; REST API access unverified |
 
-## CAS REST routing — why attempts 404 and what to try
+## CAS REST routing — resolved
 
-Per SAS documentation, CAS REST is exposed on Viya through **two**
-possible routes; the 404s almost certainly mean the wrong base path was
-used, not that CAS REST is unavailable:
+The earlier 404s were a wrong base path. **Confirmed working route:**
+the HTTP ingress prefix `https://vfl-033.engage.sas.com/cas-shared-default-http/`
+with CAS REST v4 endpoints under `cas/`:
 
-1. **HTTP ingress path (most common on Viya):**
-   `https://vfl-033.engage.sas.com/cas-shared-default-http/`
-   CAS REST endpoints hang off this prefix, e.g.:
-   - `GET .../cas-shared-default-http/cas/nodeNames`
-   - `GET .../cas-shared-default-http/cas/actions` (lists actionsets)
-   - `POST .../cas-shared-default-http/cas/sessions` then
-     `POST .../cas-shared-default-http/cas/sessions/{id}/actions/{actionName}`
-   SWAT connects to exactly this URL form.
-2. **Viya proxy route:** `https://{viya-host}/cas/...` per the CAS REST
-   API reference (`POST /cas/cas/sessions` → full path
-   `https://vfl-033.engage.sas.com/cas/cas/sessions`).
-3. **Direct CAS REST port:** `http://<cas-controller>:8777` — internal
-   cluster only; not reachable from outside the Viya deployment.
+- `GET  .../cas-shared-default-http/cas/nodeNames` → **200 verified**
+- `POST .../cas-shared-default-http/cas/sessions` → session create
+- `PUT  .../cas-shared-default-http/cas/sessions/{id}/actions/table.upload`
+- `POST .../cas-shared-default-http/cas/sessions/{id}/actions/{set}.{act}`
+- `GET  .../cas-shared-default-http/cas/tables/{caslib}/{name}`
 
-The ingress can be disabled by the Viya administrator
-(`cas-disable-http-ingress.yaml`), so a 404 on both (1) and (2) would
-indicate that — an admin question, not a client bug.
-
-### Probe sequence (authenticated, sanitized)
-
-```
-GET  https://vfl-033.engage.sas.com/cas-shared-default-http/cas/nodeNames
-GET  https://vfl-033.engage.sas.com/cas-shared-default-http/cas/actions
-GET  https://vfl-033.engage.sas.com/cas/cas/nodeNames        # alt route
-```
-
-A 200 on `nodeNames` proves CAS REST reachability; `cas/actions` then
-enumerates the real actionsets so the scoring action can be identified
-from evidence instead of guessing `astin/runAstinScore`.
+`ViyaRestAdapter` implements exactly this flow. The alternate Viya
+proxy route (`/cas/cas/...`) and direct port `:8777` remain unneeded
+unless the ingress is ever disabled by the admin
+(`cas-disable-http-ingress.yaml`).
 
 ## Remaining Phase-2 verification checklist
 
 Each item below must be verified **with evidence** (sanitized request/
 response, no tokens/PHI) before Tier-B is declared integrated:
 
-1. **Scoring action discovery** — first prove CAS REST reachability with
-   the probe sequence above, then enumerate actionsets via
-   `cas/actions` and confirm whether `astin/runAstinScore` exists;
-   if not, identify the supported action (e.g. an `astore` actionset or
-   Model Studio publish-score action) and record its exact request
-   payload. Result feeds `SAS_VIYA_SCORE_ACTIONSET`/`_ACTION`.
-2. **CAS REST scoring proof** — issue a `cas-shared-default-http`
-   `table`/`action` transaction via REST (not Studio) that scores a
-   small synthetic table through the champion ASTORE; confirm output
-   table contents and ROW_ID correlation.
+1. ~~Scoring action discovery~~ **DONE** — `astore.score` confirmed;
+   `astin` unavailable. Remaining: fetch `GET .../cas/actions/astore.score`
+   parameter definitions to pin the exact argument names (adapter
+   defaults + `SAS_VIYA_SCORE_EXTRA_ARGS` cover the gap meanwhile).
+2. **CAS REST scoring proof** — exercise the adapter's exact flow via
+   REST (not Studio): session → `table.upload` CSV → `astore.score` →
+   table readback on a small synthetic table; confirm output contents
+   and ROW_ID correlation. The `mock_viya` ASGI app mirrors this flow
+   for offline tests; a live run is still required.
 3. **Service auth** — determine whether client-credentials or JWT-bearer
    is supported for non-interactive callers; if only interactive tokens
    exist, document token lifetime and whether a refresh flow is usable
