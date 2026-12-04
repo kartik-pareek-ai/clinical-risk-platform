@@ -1,0 +1,655 @@
+{
+  "dataset": "sepsis_features.csv",
+  "provenance": "UNVERIFIED \u2014 pipeline validation only, not clinical evidence",
+  "split": "patient-level: sorted PATIENT_TOKEN, every 5th -> VALIDATION (mirrors sepsis_train.sas)",
+  "features": [
+    "SPO2",
+    "SYSTOLIC_BP",
+    "TEMPERATURE",
+    "WBC"
+  ],
+  "n_train": 800,
+  "n_holdout": 200,
+  "models": {
+    "logistic_balanced": {
+      "n": 200,
+      "positives": 11,
+      "prevalence": 0.055,
+      "auroc": 0.8071188071188071,
+      "auprc": 0.35475898185736915,
+      "brier": 0.1655082892527377,
+      "t0.1": {
+        "threshold": 0.1,
+        "sensitivity": 1.0,
+        "specificity": 0.20105820105820105,
+        "precision": 0.06790123456790123,
+        "f1": 0.12716763005780346,
+        "alert_rate": 0.81,
+        "tp": 11,
+        "fp": 151,
+        "fn": 0,
+        "tn": 38
+      },
+      "t0.2": {
+        "threshold": 0.2,
+        "sensitivity": 0.9090909090909091,
+        "specificity": 0.4021164021164021,
+        "precision": 0.08130081300813008,
+        "f1": 0.14925373134328357,
+        "alert_rate": 0.615,
+        "tp": 10,
+        "fp": 113,
+        "fn": 1,
+        "tn": 76
+      },
+      "t0.3": {
+        "threshold": 0.3,
+        "sensitivity": 0.8181818181818182,
+        "specificity": 0.5502645502645502,
+        "precision": 0.09574468085106383,
+        "f1": 0.17142857142857143,
+        "alert_rate": 0.47,
+        "tp": 9,
+        "fp": 85,
+        "fn": 2,
+        "tn": 104
+      },
+      "t0.4": {
+        "threshold": 0.4,
+        "sensitivity": 0.8181818181818182,
+        "specificity": 0.6613756613756614,
+        "precision": 0.1232876712328767,
+        "f1": 0.21428571428571427,
+        "alert_rate": 0.365,
+        "tp": 9,
+        "fp": 64,
+        "fn": 2,
+        "tn": 125
+      },
+      "t0.5": {
+        "threshold": 0.5,
+        "sensitivity": 0.7272727272727273,
+        "specificity": 0.7407407407407407,
+        "precision": 0.14035087719298245,
+        "f1": 0.23529411764705882,
+        "alert_rate": 0.285,
+        "tp": 8,
+        "fp": 49,
+        "fn": 3,
+        "tn": 140
+      },
+      "t0.6": {
+        "threshold": 0.6,
+        "sensitivity": 0.6363636363636364,
+        "specificity": 0.8253968253968254,
+        "precision": 0.175,
+        "f1": 0.27450980392156865,
+        "alert_rate": 0.2,
+        "tp": 7,
+        "fp": 33,
+        "fn": 4,
+        "tn": 156
+      },
+      "t0.7": {
+        "threshold": 0.7,
+        "sensitivity": 0.5454545454545454,
+        "specificity": 0.8941798941798942,
+        "precision": 0.23076923076923078,
+        "f1": 0.32432432432432434,
+        "alert_rate": 0.13,
+        "tp": 6,
+        "fp": 20,
+        "fn": 5,
+        "tn": 169
+      },
+      "t0.8": {
+        "threshold": 0.8,
+        "sensitivity": 0.36363636363636365,
+        "specificity": 0.9735449735449735,
+        "precision": 0.4444444444444444,
+        "f1": 0.4,
+        "alert_rate": 0.045,
+        "tp": 4,
+        "fp": 5,
+        "fn": 7,
+        "tn": 184
+      },
+      "calibration_deciles": [
+        {
+          "bin": "[-inf,0.068)",
+          "n": 20,
+          "mean_pred": 0.04428502116332054,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.068,0.105)",
+          "n": 20,
+          "mean_pred": 0.08603048455531319,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.105,0.150)",
+          "n": 20,
+          "mean_pred": 0.12654308355449803,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.150,0.214)",
+          "n": 20,
+          "mean_pred": 0.1759532194087834,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.214,0.277)",
+          "n": 20,
+          "mean_pred": 0.2443501227958488,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.277,0.362)",
+          "n": 20,
+          "mean_pred": 0.3192681608457158,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.362,0.485)",
+          "n": 20,
+          "mean_pred": 0.4191125702489874,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.485,0.601)",
+          "n": 20,
+          "mean_pred": 0.5501407084722861,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.601,0.736)",
+          "n": 20,
+          "mean_pred": 0.6685285834662984,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.736,inf)",
+          "n": 20,
+          "mean_pred": 0.8076081500499595,
+          "observed_rate": 0.3
+        }
+      ]
+    },
+    "logistic_plain": {
+      "n": 200,
+      "positives": 11,
+      "prevalence": 0.055,
+      "auroc": 0.8037518037518038,
+      "auprc": 0.3610140740026427,
+      "brier": 0.050163192270481716,
+      "t0.1": {
+        "threshold": 0.1,
+        "sensitivity": 0.18181818181818182,
+        "specificity": 0.9947089947089947,
+        "precision": 0.6666666666666666,
+        "f1": 0.2857142857142857,
+        "alert_rate": 0.015,
+        "tp": 2,
+        "fp": 1,
+        "fn": 9,
+        "tn": 188
+      },
+      "t0.2": {
+        "threshold": 0.2,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.3": {
+        "threshold": 0.3,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.4": {
+        "threshold": 0.4,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.5": {
+        "threshold": 0.5,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.6": {
+        "threshold": 0.6,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.7": {
+        "threshold": 0.7,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.8": {
+        "threshold": 0.8,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "calibration_deciles": [
+        {
+          "bin": "[-inf,0.002)",
+          "n": 20,
+          "mean_pred": 0.0011262059711684162,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.002,0.003)",
+          "n": 20,
+          "mean_pred": 0.002207566173538331,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.003,0.004)",
+          "n": 20,
+          "mean_pred": 0.0033423467236709985,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.004,0.006)",
+          "n": 20,
+          "mean_pred": 0.004858227165428781,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.006,0.008)",
+          "n": 20,
+          "mean_pred": 0.007019874134149713,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.008,0.012)",
+          "n": 20,
+          "mean_pred": 0.0099396984355086,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.012,0.019)",
+          "n": 20,
+          "mean_pred": 0.014928253296972125,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.019,0.027)",
+          "n": 20,
+          "mean_pred": 0.023451785702155413,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.027,0.049)",
+          "n": 20,
+          "mean_pred": 0.03704537350659296,
+          "observed_rate": 0.1
+        },
+        {
+          "bin": "[0.049,inf)",
+          "n": 20,
+          "mean_pred": 0.07251552337262898,
+          "observed_rate": 0.25
+        }
+      ]
+    },
+    "random_forest": {
+      "n": 200,
+      "positives": 11,
+      "prevalence": 0.055,
+      "auroc": 0.7638287638287637,
+      "auprc": 0.1804985533762973,
+      "brier": 0.05166444444444444,
+      "t0.1": {
+        "threshold": 0.1,
+        "sensitivity": 0.18181818181818182,
+        "specificity": 0.9841269841269841,
+        "precision": 0.4,
+        "f1": 0.25,
+        "alert_rate": 0.025,
+        "tp": 2,
+        "fp": 3,
+        "fn": 9,
+        "tn": 186
+      },
+      "t0.2": {
+        "threshold": 0.2,
+        "sensitivity": 0.0,
+        "specificity": 0.9947089947089947,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.005,
+        "tp": 0,
+        "fp": 1,
+        "fn": 11,
+        "tn": 188
+      },
+      "t0.3": {
+        "threshold": 0.3,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.4": {
+        "threshold": 0.4,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.5": {
+        "threshold": 0.5,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.6": {
+        "threshold": 0.6,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.7": {
+        "threshold": 0.7,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "t0.8": {
+        "threshold": 0.8,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "calibration_deciles": [
+        {
+          "bin": "[0.000,0.003)",
+          "n": 97,
+          "mean_pred": 0.0,
+          "observed_rate": 0.010309278350515464
+        },
+        {
+          "bin": "[0.003,0.007)",
+          "n": 21,
+          "mean_pred": 0.003333333333333333,
+          "observed_rate": 0.09523809523809523
+        },
+        {
+          "bin": "[0.007,0.010)",
+          "n": 16,
+          "mean_pred": 0.006666666666666667,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.010,0.017)",
+          "n": 22,
+          "mean_pred": 0.011363636363636366,
+          "observed_rate": 0.09090909090909091
+        },
+        {
+          "bin": "[0.017,0.040)",
+          "n": 24,
+          "mean_pred": 0.024583333333333332,
+          "observed_rate": 0.125
+        },
+        {
+          "bin": "[0.040,inf)",
+          "n": 20,
+          "mean_pred": 0.08583333333333333,
+          "observed_rate": 0.15
+        }
+      ]
+    },
+    "hist_gbm": {
+      "n": 200,
+      "positives": 11,
+      "prevalence": 0.055,
+      "auroc": 0.6945646945646945,
+      "auprc": 0.1304157582597848,
+      "brier": 0.0606609604867168,
+      "t0.1": {
+        "threshold": 0.1,
+        "sensitivity": 0.6363636363636364,
+        "specificity": 0.656084656084656,
+        "precision": 0.09722222222222222,
+        "f1": 0.1686746987951807,
+        "alert_rate": 0.36,
+        "tp": 7,
+        "fp": 65,
+        "fn": 4,
+        "tn": 124
+      },
+      "t0.2": {
+        "threshold": 0.2,
+        "sensitivity": 0.09090909090909091,
+        "specificity": 0.8518518518518519,
+        "precision": 0.034482758620689655,
+        "f1": 0.05,
+        "alert_rate": 0.145,
+        "tp": 1,
+        "fp": 28,
+        "fn": 10,
+        "tn": 161
+      },
+      "t0.3": {
+        "threshold": 0.3,
+        "sensitivity": 0.09090909090909091,
+        "specificity": 0.9365079365079365,
+        "precision": 0.07692307692307693,
+        "f1": 0.08333333333333333,
+        "alert_rate": 0.065,
+        "tp": 1,
+        "fp": 12,
+        "fn": 10,
+        "tn": 177
+      },
+      "t0.4": {
+        "threshold": 0.4,
+        "sensitivity": 0.09090909090909091,
+        "specificity": 0.9841269841269841,
+        "precision": 0.25,
+        "f1": 0.13333333333333333,
+        "alert_rate": 0.02,
+        "tp": 1,
+        "fp": 3,
+        "fn": 10,
+        "tn": 186
+      },
+      "t0.5": {
+        "threshold": 0.5,
+        "sensitivity": 0.09090909090909091,
+        "specificity": 0.9894179894179894,
+        "precision": 0.3333333333333333,
+        "f1": 0.14285714285714285,
+        "alert_rate": 0.015,
+        "tp": 1,
+        "fp": 2,
+        "fn": 10,
+        "tn": 187
+      },
+      "t0.6": {
+        "threshold": 0.6,
+        "sensitivity": 0.09090909090909091,
+        "specificity": 0.9947089947089947,
+        "precision": 0.5,
+        "f1": 0.15384615384615385,
+        "alert_rate": 0.01,
+        "tp": 1,
+        "fp": 1,
+        "fn": 10,
+        "tn": 188
+      },
+      "t0.7": {
+        "threshold": 0.7,
+        "sensitivity": 0.09090909090909091,
+        "specificity": 0.9947089947089947,
+        "precision": 0.5,
+        "f1": 0.15384615384615385,
+        "alert_rate": 0.01,
+        "tp": 1,
+        "fp": 1,
+        "fn": 10,
+        "tn": 188
+      },
+      "t0.8": {
+        "threshold": 0.8,
+        "sensitivity": 0.0,
+        "specificity": 1.0,
+        "precision": 0.0,
+        "f1": 0.0,
+        "alert_rate": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 11,
+        "tn": 189
+      },
+      "calibration_deciles": [
+        {
+          "bin": "[-inf,0.042)",
+          "n": 20,
+          "mean_pred": 0.03449115300228274,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.042,0.043)",
+          "n": 20,
+          "mean_pred": 0.04236441330688689,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.043,0.043)",
+          "n": 20,
+          "mean_pred": 0.04305846886731207,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.043,0.053)",
+          "n": 20,
+          "mean_pred": 0.04607581038093272,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.053,0.061)",
+          "n": 20,
+          "mean_pred": 0.057050856237590486,
+          "observed_rate": 0.1
+        },
+        {
+          "bin": "[0.061,0.084)",
+          "n": 20,
+          "mean_pred": 0.06950097697497351,
+          "observed_rate": 0.05
+        },
+        {
+          "bin": "[0.084,0.122)",
+          "n": 20,
+          "mean_pred": 0.10215379657557484,
+          "observed_rate": 0.0
+        },
+        {
+          "bin": "[0.122,0.167)",
+          "n": 20,
+          "mean_pred": 0.14005312939659748,
+          "observed_rate": 0.2
+        },
+        {
+          "bin": "[0.167,0.250)",
+          "n": 20,
+          "mean_pred": 0.20034714322232444,
+          "observed_rate": 0.1
+        },
+        {
+          "bin": "[0.250,inf)",
+          "n": 20,
+          "mean_pred": 0.3791309571358576,
+          "observed_rate": 0.05
+        }
+      ]
+    }
+  }
+}

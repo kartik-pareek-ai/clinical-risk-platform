@@ -55,17 +55,28 @@ unverified data is never described as a clinical dataset.
 
 ## 3. Validation plan once a licensed dataset lands
 
+**Harness status (2026-12-04):** `models/evaluate.py` implements the
+patient-level split (sorted `PATIENT_TOKEN`, every 5th patient →
+holdout — identical to `sepsis_train.sas`) and the full metric suite
+below. `models/export_onnx.py` now uses the same split, so Python and
+SAS partitions are reproducibly aligned. `models/evaluation_report.json`
+holds the latest run — **on the unverified CSV**, so it demonstrates
+pipeline correctness only.
+
 - Patient-level split (hash on patient token — mirrors
-  `sas/models/sepsis_train.sas` PARTITION logic).
-- Temporal split where timestamps exist.
+  `sas/models/sepsis_train.sas` PARTITION logic). ✅ implemented
+- Temporal split where timestamps exist. ⬜ pending licensed data
 - Metrics: AUROC, AUPRC (prevalence is low — AUPRC is the honest metric),
   sensitivity/specificity at a clinically chosen threshold, Brier score,
-  calibration curve, decision-curve analysis.
+  calibration curve, decision-curve analysis. ✅ metrics implemented
+  (DCA pending)
 - Class-imbalance handling documented (no accuracy-only optimization).
+  ✅ four candidates compared: logistic balanced/plain, RF, HistGBM
 - ONNX↔SAS parity test with a documented numeric tolerance.
+  ⬜ blocked on live Viya (Phase 2)
 - Subgroup analysis requires protected attributes — these live only in
   the encrypted PHI vault by design; analysis must happen inside the
-  governed environment, never on exported tokens.
+  governed environment, never on exported tokens. ⬜ pending
 
 ## 4. Open questions (blockers)
 
