@@ -31,11 +31,11 @@ Nothing below is marked PASS without executed evidence.
 
 | # | Finding | Severity | Evidence |
 |---|---|---|---|
-| B1 | `sas/models/sepsis_train.sas` is **clinically and syntactically wrong**: `SEPSIS_ONSET` (the label) is declared in `CLASS` instead of being the response variable; `model` lists 6 predictors while the serving contract is 4 vitals; the "holdout" step re-fits on the *same* table (no partition → leakage); second `proc logistic` re-trains instead of scoring; `altertable` is a no-op; CAS `data=`/`outmodel=` syntax is not valid for CAS tables in PROC LOGISTIC (needs `casdata`/`outmodelcas` or `proc logistic` CAS actionset). Program cannot produce the artifact the platform consumes. | **Critical** | `sas/models/sepsis_train.sas` |
+| B1 | `sas/models/sepsis_train.sas` is **clinically and syntactically wrong**: `SEPSIS_ONSET` (the label) is declared in `CLASS` instead of being the response variable; `model` lists 6 predictors while the serving contract is 4 vitals; the "holdout" step re-fits on the *same* table (no partition → leakage); second `proc logistic` re-trains instead of scoring; `altertable` is a no-op. Whether PROC LOGISTIC can score CAS tables directly or needs the CAS actionset equivalent must be confirmed against the deployed SAS version's documentation before the rewrite. Program cannot produce the artifact the platform consumes. | **Critical** | `sas/models/sepsis_train.sas` |
 | B2 | `sepsis_export_onnx.sas` and `sepsis_drift_report.sas` contain **no executable SAS** — comments/UI instructions only. Drift "report" does not compute PSI; export is a manual UI procedure. | **High** | `sas/models/*.sas` |
 | B3 | `sas/models/README.md` references `POST /api/v1/admin/models/promote` — **endpoint does not exist**. `model_registry`, `breakglass_grants`, `audit_seals`, `dlq_events` tables exist but have **no API surface** — dead schema. | **High** | `sas/models/README.md`, `backend/app/api/*` |
 | B4 | `scoring_worker` never reclaims **pending** (delivered-but-unacked) messages after a crash — `xreadgroup ">"` only reads new entries; stalled entries are stranded until manual `XAUTOCLAIM`. | **High** | `app/workers/scoring_worker.py` |
-| B5 | Outbox rows that exhaust 10 attempts are marked `last_error` but **never moved to DLQ** — `_dlq_fallback` in the relay fires only on publish exception, not on claim exhaustion; rows stay `published_at NULL` forever, invisible. | **High** | `app/workers/outbox_relay.py`, `03-outbox.sql` |
+| B5 | A publish failure at the attempt limit does reach the DLQ via `_dlq_fallback`. The remaining gap: a crash during the claim that brings `attempts` to 10 leaves the row at `published_at NULL` with no DLQ entry — the claim query filters `attempts < 10`, so it is never retried or dead-lettered, only visible via `last_error`. | **High** | `app/workers/outbox_relay.py`, `03-outbox.sql` |
 | B6 | Batch scoring failure DLQs **all** message ids including ones already individually DLQ'd, and ack ordering can double-count; no per-message retry counter — a transient SAS outage DLQs good events permanently. | **Medium** | `app/workers/scoring_worker.py` |
 | B7 | `GET /api/v1/audit/scores` loads the entire JSONL tail (≤8 MiB) and sorts **in Python on every request** — fine at demo scale, degrades linearly; no caching/index. | **Medium** | `app/api/audit.py`, `app/services/score_audit.py` |
 | B8 | `POST /api/v1/score` does **not** cap request body size (unlike `/fhir/ingest` which enforces 5 MiB) and does not validate extra/unknown keys or value ranges. | **Medium** | `app/api/score.py` |
@@ -60,8 +60,8 @@ Nothing below is marked PASS without executed evidence.
 |---|---|---|
 | S1 | **No rate limiting** on any endpoint — `/score`, `/fhir/score`, `/fhir/ingest` are unthrottled; ONNX inference is CPU-bound → trivial DoS vector. | **Critical** |
 | S2 | **No CORS middleware, no security-headers middleware** (HSTS, X-Content-Type-Options, frame-ancestors). Currently "safe" only because browsers default-deny; a misconfigured proxy could expose APIs. | High |
-| S3 | `DEV_STATIC_TOKEN` grants **admin** role — acceptable in dev, but nothing prevents it being set in staging; add startup assertion that it is unset when `APP_ENV=staging`/prod-like. | High |
-| S4 | JWKS fetched over plain `httpx.get` with no cert pinning/timeouts beyond 5 s; JWKS cache is process-global and not tenant-aware (acceptable — single issuer — but no key-rotation (`kid`) failover test). | Medium |
+| S3 | `DEV_STATIC_TOKEN` grants **admin** role. `is_production` treats any non-dev `APP_ENV` (including `staging`) as production and `_decode` refuses the token there — correct today, but nothing prevents an operator setting it in a dev-like environment that is network-exposed; add a startup warning when it is configured outside `development`. | Low |
+| S4 | JWKS fetched via `httpx.get` with a 5 s timeout and a process-global cache; **the URL scheme is never validated** — an operator-set `http://` `OIDC_JWKS_URL` exposes the JWKS response to on-path tampering, letting an attacker substitute their own RSA key and forge tokens with arbitrary `tenant_id`/`role` (CWE-319). Production must require `https://` (loopback excepted in dev). | **High** |
 | S5 | `phi_vault` decryption path exists (`phi_reader` role) but **no re-identification endpoint/audit flow** — break-glass is schema-only. | Medium |
 | S6 | No dependency vulnerability scanning (pip-audit/npm audit), no container image scanning, no SBOM in CI. | High |
 | S7 | `LOCAL_KEK` fallback `"dev-only-32-byte-master-key-change-me!!"` silently pads/truncates to 32 bytes — weak-key material possible if operator sets a short secret; `_pad_key` should reject <32-byte entropy in non-dev. | Medium |
@@ -159,7 +159,7 @@ Nothing below is marked PASS without executed evidence.
 15. Dashboard Phase-8 views (queue, timeline, ack workflow, monitoring). *(High)*
 
 ### Phase 6 — Security & governance
-16. Rate limiting (token bucket per tenant+IP), security headers, CORS allowlist, `DEV_STATIC_TOKEN` staging assertion. *(Critical)*
+16. Rate limiting (token bucket per tenant+IP), security headers, CORS allowlist, HTTPS-only `OIDC_JWKS_URL` in production, `DEV_STATIC_TOKEN` startup warning outside `development`. *(Critical)*
 17. CI: pip-audit, npm audit, Trivy image scan, SBOM (syft). *(High)*
 18. `docs/THREAT_MODEL.md` → `docs/SECURITY_ARCHITECTURE.md` refresh; India DPDP/ABDM/CDSCO assessment doc. *(High)*
 

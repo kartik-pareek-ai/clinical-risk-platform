@@ -66,7 +66,9 @@ Ask the university SAS administrator to confirm/provide **all** of:
 
 If any of (1)–(3) is "no," Tier-B live scoring is **not possible** on
 that tenant — the honest fallback is `HOT_PATH_SCORER=auto` serving
-Tier-A ONNX, which the platform already does safely.
+Tier-A ONNX, which the platform already does safely **provided the ONNX
+artifact (`models/sepsis_tier_a.onnx`) is present**; with neither Viya
+nor the artifact configured, `/api/v1/score` returns 503 by design.
 
 ## Exact request to send the administrator
 
@@ -97,7 +99,11 @@ Tier-A ONNX, which the platform already does safely.
    `SAS_VIYA_MODEL_VERSION`, `SAS_VIYA_SCORE_CASLIB`.
 2. Run `HOT_PATH_SCORER=tier_b` against the endpoint; verify
    `scoring.tier_b: "configured"` in `/health` and a real
-   `scoring_tier: "tier_b"` response from `/api/v1/score`.
+   `scoring_tier: "tier_b"` response **with `fallback: false`** from
+   `/api/v1/score` — `tier_b` mode returns flagged fallback priors on
+   Viya failure, so `fallback: false` is required to prove live
+   scoring actually succeeded (a rejected token still reports
+   `configured` in `/health`, which does not contact Viya).
 3. Record a sanitized request/response pair (no PHI, no tokens) as a
    contract fixture in `backend/tests/`.
 4. Validate ROW_ID correlation, CAS table cleanup, and breaker behavior
