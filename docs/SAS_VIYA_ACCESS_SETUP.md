@@ -83,7 +83,10 @@ response, no tokens/PHI) before Tier-B is declared integrated:
    is supported for non-interactive callers; if only interactive tokens
    exist, document token lifetime and whether a refresh flow is usable
    for a backend (long-lived interactive tokens are not acceptable for
-   production).
+   production). **For whichever auth type works, also verify the token
+   lifecycle**: how the backend obtains a new token after expiry
+   (client-credentials exchange, refresh token, or re-auth) — Tier-B is
+   not integrated until renewal is proven, not just first issuance.
 4. **Model Repository REST** — check `/modelPublicationModels` (or the
    LTS-2026.03 equivalent) accessibility with the same auth context;
    record separately from scoring since it is not on the hot path.

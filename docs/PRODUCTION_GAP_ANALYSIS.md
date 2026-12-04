@@ -31,7 +31,7 @@ Nothing below is marked PASS without executed evidence.
 
 | # | Finding | Severity | Evidence |
 |---|---|---|---|
-| B1 | `sas/models/sepsis_train.sas` is **clinically and syntactically wrong**: `SEPSIS_ONSET` (the label) is declared in `CLASS` instead of being the response variable; `model` lists 6 predictors while the serving contract is 4 vitals; the "holdout" step re-fits on the *same* table (no partition → leakage); second `proc logistic` re-trains instead of scoring; `altertable` is a no-op. Whether PROC LOGISTIC can score CAS tables directly or needs the CAS actionset equivalent must be confirmed against the deployed SAS version's documentation before the rewrite. Program cannot produce the artifact the platform consumes. | **Critical** | `sas/models/sepsis_train.sas` |
+| B1 | `sas/models/sepsis_train.sas` defects **FIXED in code (PR #10), unverified by execution**: response var corrected, patient-level partition added, PROC PLM scores stored model, 4-feature contract. Residual: never run on live Viya — see V5. (Original audited defects: label in `CLASS`, 6 predictors vs 4-vital contract, holdout re-fit on same table = leakage, second `proc logistic` re-trained instead of scoring, `altertable` no-op.) | ~~Critical~~ → High (unverified) | `sas/models/sepsis_train.sas` |
 | B2 | `sepsis_export_onnx.sas` and `sepsis_drift_report.sas` contain **no executable SAS** — comments/UI instructions only. Drift "report" does not compute PSI; export is a manual UI procedure. | **High** | `sas/models/*.sas` |
 | B3 | `sas/models/README.md` references `POST /api/v1/admin/models/promote` — **endpoint does not exist**. `model_registry`, `breakglass_grants`, `audit_seals`, `dlq_events` tables exist but have **no API surface** — dead schema. | **High** | `sas/models/README.md`, `backend/app/api/*` |
 | B4 | `scoring_worker` never reclaims **pending** (delivered-but-unacked) messages after a crash — `xreadgroup ">"` only reads new entries; stalled entries are stranded until manual `XAUTOCLAIM`. | **High** | `app/workers/scoring_worker.py` |
@@ -48,7 +48,7 @@ Nothing below is marked PASS without executed evidence.
 
 | # | Finding | Severity |
 |---|---|---|
-| I1 | SAS `proc logistic` block: response in `CLASS`, predictors unnamed-by-role, wrong CAS syntax — see B1. | Critical |
+| I1 | SAS `proc logistic` block: response in `CLASS`, predictors unnamed-by-role, wrong CAS syntax — see B1 (**fixed in code, PR #10; execution unverified**). | Critical → High (unverified) |
 | I2 | `EM_PROBABILITY = max(P0,P1)` semantics: for low-prevalence sepsis this reports ~0.97 for *healthy* patients; any consumer reading it as "risk" is misled. Document or rename before external exposure. | High |
 | I3 | `risk_band()` thresholds (0.35/0.60/0.80) and `TIER_A_ALERT_THRESHOLD=0.5` are **arbitrary**, not derived from prevalence/alert-burden analysis. Alert fatigue risk; must be re-derived during clinical validation. | High |
 | I4 | `_canonical_json`/`feature_hash` use `repr(sorted(items))` — Python-repr hashing is not stable across versions/locale for floats; feature-hash provenance may not reproduce. | Medium |
