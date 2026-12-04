@@ -129,9 +129,12 @@ def main() -> int:
     missing = [c for c in FEATURES + [TARGET, "PATIENT_TOKEN"] if c not in df.columns]
     if missing:
         raise SystemExit(f"CSV missing required columns: {missing}")
-    df = df.dropna(subset=FEATURES + [TARGET])
-
+    # Partition BEFORE dropping incomplete rows: SAS assigns buckets on
+    # the full feature table, so filtering first would shift every later
+    # patient's rank and silently change the holdout membership.
     part = patient_partition(df)
+    df = df.dropna(subset=FEATURES + [TARGET])
+    part = part.loc[df.index]
     train = df[part == "TRAIN"]
     hold = df[part == "VALIDATION"]
     print(f"rows={len(df)} train={len(train)} holdout={len(hold)} "
