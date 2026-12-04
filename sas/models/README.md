@@ -23,7 +23,8 @@ ONNX artifact for the Tier-A hot path, and produce drift summaries.
 
 1. Load `SEPSIS_FEATURES` into CAS (see step 1 of `sepsis_train.sas`).
 2. `sepsis_train.sas` → verify `CASUSER.SEPSIS_HOLDOUT` metrics.
-3. Publish `SEPSIS_LR_OUTMODEL` in Model Manager (project `CLINICAL_RISK`).
+3. Publish the stored `CASUSER.SEPSIS_LR_MODEL` in Model Manager
+   (project `CLINICAL_RISK`).
 4. `sepsis_export_onnx.sas` → place artifact at
    `models/sepsis_tier_a.onnx` **before** `docker compose build`.
 5. `sepsis_drift_report.sas` weekly, or rely on `GET /api/v1/drift/sepsis`.

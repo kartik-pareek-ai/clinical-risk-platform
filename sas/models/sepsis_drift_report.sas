@@ -8,8 +8,8 @@
       vs the TRAINING baseline distribution.
     - Alert-rate delta: fraction of current scores with
       P_SEPSIS_ONSET1 >= 0.5 vs the training holdout rate.
-    - Champion vs challenger side-by-side on the same window when a
-      challenger model is supplied.
+    - Champion vs challenger side-by-side on the same
+      patient+window when a challenger model is supplied.
 
   NOT implemented here (use SAS Model Studio / Visual Analytics, which
   compute these natively on the same CAS tables):
@@ -22,72 +22,119 @@
     - CASUSER.SEPSIS_FEATURES      — training/baseline feature table
     - CASUSER.SEPSIS_SCORED_WINDOW — recent scored rows with the same
       vitals + P_SEPSIS_ONSET1 (produced by the scoring pipeline)
+    - CASUSER.SEPSIS_HOLDOUT       — validation scores from
+      sepsis_train.sas (needed for the baseline alert rate)
+
+  NOTE: stats are computed in PROC SQL (AVG/STD are portable across
+  SAS and CAS SQL) rather than PROC MEANS long-form output, whose
+  schema differs by version. Validate once on the target Viya release
+  (docs/SAS_VIYA_ACCESS_SETUP.md tracks access).
 ====================================================================*/
 
 cas;
 
 /* 1. Baseline vs current summary stats --------------------------------
-   PROC MEANS on CAS tables; output datasets hold n/mean/std per group. */
-proc means data=CASUSER.SEPSIS_FEATURES n mean std;
-   var SPO2 SYSTOLIC_BP TEMPERATURE WBC;
-   output out=CASUSER.DRIFT_BASELINE_STATS
-          n=N mean=MEAN std=STD;
-run;
+   One wide row per table: N plus mean/std for each scored variable.
+   STD() is the sample standard deviation. */
+proc sql;
+   create table CASUSER.DRIFT_BASELINE_STATS as
+   select count(*) as n,
+          avg(SPO2)           as spo2_mean,
+          std(SPO2)           as spo2_std,
+          avg(SYSTOLIC_BP)    as sysbp_mean,
+          std(SYSTOLIC_BP)    as sysbp_std,
+          avg(TEMPERATURE)    as temp_mean,
+          std(TEMPERATURE)    as temp_std,
+          avg(WBC)            as wbc_mean,
+          std(WBC)            as wbc_std
+   from CASUSER.SEPSIS_FEATURES;
+quit;
 
-proc means data=CASUSER.SEPSIS_SCORED_WINDOW n mean std;
-   var SPO2 SYSTOLIC_BP TEMPERATURE WBC P_SEPSIS_ONSET1;
-   output out=CASUSER.DRIFT_CURRENT_STATS
-          n=N mean=MEAN std=STD;
-run;
+proc sql;
+   create table CASUSER.DRIFT_CURRENT_STATS as
+   select count(*) as n,
+          avg(SPO2)           as spo2_mean,
+          std(SPO2)           as spo2_std,
+          avg(SYSTOLIC_BP)    as sysbp_mean,
+          std(SYSTOLIC_BP)    as sysbp_std,
+          avg(TEMPERATURE)    as temp_mean,
+          std(TEMPERATURE)    as temp_std,
+          avg(WBC)            as wbc_mean,
+          std(WBC)            as wbc_std
+   from CASUSER.SEPSIS_SCORED_WINDOW;
+quit;
 
 /* 2. z-shift per feature: (mean_current - mean_base) / std_base ------
-   PROC MEANS output is in _NAME_/_TYPE_ long form with columns
-   N / MEAN / STD; merge baseline and current on _NAME_ and compute
-   (current mean - baseline mean) / baseline std for the four vitals. */
+   Cross join the two one-row stat tables and emit one row per vital. */
 data CASUSER.DRIFT_ZSHIFT;
-   merge CASUSER.DRIFT_BASELINE_STATS(in=b)
-         CASUSER.DRIFT_CURRENT_STATS(in=c)
-         by _NAME_;
-   length SPO2_zshift SYSTOLIC_BP_zshift TEMPERATURE_zshift WBC_zshift 8;
-   /* One row per variable: columns are N / MEAN / STD. */
-   if b.N > 0 and c.N > 0 and b.STD > 0 then do;
-      if _NAME_='SPO2'        then SPO2_zshift        = (c.MEAN - b.MEAN) / b.STD;
-      if _NAME_='SYSTOLIC_BP' then SYSTOLIC_BP_zshift = (c.MEAN - b.MEAN) / b.STD;
-      if _NAME_='TEMPERATURE' then TEMPERATURE_zshift = (c.MEAN - b.MEAN) / b.STD;
-      if _NAME_='WBC'         then WBC_zshift         = (c.MEAN - b.MEAN) / b.STD;
+   set CASUSER.DRIFT_BASELINE_STATS(keep=n
+         rename=(n=base_n spo2_mean=base_spo2_mean
+                 spo2_std=base_spo2_std sysbp_mean=base_sysbp_mean
+                 sysbp_std=base_sysbp_std temp_mean=base_temp_mean
+                 temp_std=base_temp_std wbc_mean=base_wbc_mean
+                 wbc_std=base_wbc_std));
+   set CASUSER.DRIFT_CURRENT_STATS(keep=n
+         rename=(n=cur_n spo2_mean=cur_spo2_mean
+                 spo2_std=cur_spo2_std sysbp_mean=cur_sysbp_mean
+                 sysbp_std=cur_sysbp_std temp_mean=cur_temp_mean
+                 temp_std=cur_temp_std wbc_mean=cur_wbc_mean
+                 wbc_std=cur_wbc_std));
+   if base_n>0 and cur_n>0 then do;
+      feature='SPO2';
+      zshift = (cur_spo2_mean - base_spo2_mean) / base_spo2_std;
+      output;
+      feature='SYSTOLIC_BP';
+      zshift = (cur_sysbp_mean - base_sysbp_mean) / base_sysbp_std;
+      output;
+      feature='TEMPERATURE';
+      zshift = (cur_temp_mean - base_temp_mean) / base_temp_std;
+      output;
+      feature='WBC';
+      zshift = (cur_wbc_mean - base_wbc_mean) / base_wbc_std;
+      output;
    end;
-   if _NAME_ not in ('SPO2','SYSTOLIC_BP','TEMPERATURE','WBC')
-      or _NAME_='P_SEPSIS_ONSET1' then delete;
-   keep _NAME_ SPO2_zshift SYSTOLIC_BP_zshift
-        TEMPERATURE_zshift WBC_zshift;
+   drop base_n cur_n;
 run;
 
 /* 3. Alert-rate delta -----------------------------------------------
-   Baseline = holdout alert rate at p>=0.5; current = scored window. */
+   Baseline = holdout alert rate at p>=0.5; current = scored window.
+   accuracy_at_0_5 is reported ONLY for the baseline (labels exist in
+   SEPSIS_HOLDOUT); the current window has no labels in this contract,
+   so its accuracy stays missing rather than silently reusing the
+   alert rate under a misleading column name. */
 proc sql;
    create table CASUSER.DRIFT_ALERT_RATE as
    select 'baseline' as window_name,
           mean((SEPSIS_ONSET=1 and P_SEPSIS_ONSET1>=0.5) or
-               (SEPSIS_ONSET=0 and P_SEPSIS_ONSET1<0.5)) as accuracy_at_0_5,
+               (SEPSIS_ONSET=0 and P_SEPSIS_ONSET1<0.5))
+              as accuracy_at_0_5,
           mean(P_SEPSIS_ONSET1>=0.5) as alert_rate
    from CASUSER.SEPSIS_HOLDOUT
    union all
-   select 'current',
-          mean(P_SEPSIS_ONSET1>=0.5) as accuracy_at_0_5,
+   select 'current' as window_name,
+          . as accuracy_at_0_5,
           mean(P_SEPSIS_ONSET1>=0.5) as alert_rate
    from CASUSER.SEPSIS_SCORED_WINDOW;
 quit;
 
-/* 4. Champion vs challenger (only when a challenger score column or
-   table exists — otherwise skipped) ---------------------------------- */
+/* 4. Champion vs challenger (only when a challenger score table
+   exists — otherwise skipped) ----------------------------------------
+   Scores are paired on the FULL comparison key: PATIENT_TOKEN plus
+   WINDOW_ID (the same patient can contribute multiple scoring
+   windows). A PATIENT_TOKEN-only join would fan out into a
+   cross-product and inflate n_paired / corrupt mean_abs_score_delta.
+   The challenger table must carry P_CHALLENGER, PATIENT_TOKEN and
+   WINDOW_ID. */
 %macro challenger_compare(challenger_table);
    proc sql;
       create table CASUSER.DRIFT_CHALLENGER as
-      select avg(abs(c.P_CHALLENGER - h.P_SEPSIS_ONSET1)) as mean_abs_score_delta,
+      select avg(abs(c.P_CHALLENGER - h.P_SEPSIS_ONSET1))
+              as mean_abs_score_delta,
              count(*) as n_paired
       from &challenger_table c
       inner join CASUSER.SEPSIS_HOLDOUT h
-        on c.PATIENT_TOKEN = h.PATIENT_TOKEN;
+        on c.PATIENT_TOKEN = h.PATIENT_TOKEN
+       and c.WINDOW_ID      = h.WINDOW_ID;
    quit;
 %mend;
 /* %challenger_compare(CASUSER.SEPSIS_CHALLENGER_SCORED);  -- uncomment when a challenger exists */

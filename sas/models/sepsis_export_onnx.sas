@@ -35,10 +35,15 @@
    The scorer input contract is exactly 4 float32 features in the order
    above — verify metadata.json matches before building. */
 
-/* Verify the fitted outmodel exists in CAS before exporting ------------ */
+/* Verify the fitted stored model exists in CAS before exporting --------
+   CASUTIL CONTENTS inspects a CAS table's metadata; it is not a
+   TABLE/DETAILS substatement. */
 proc casutil;
-   table tableDetails caslib=CASUSER name=SEPSIS_LR_OUTMODEL;
+   contents casdata="SEPSIS_LR_MODEL" caslib=CASUSER;
 run;
+
+%put NOTE: SEPSIS_LR_MODEL should list nvars=4 matching;
+%put NOTE: [SPO2,SYSTOLIC_BP,TEMPERATURE,WBC] — verify before export.;
 
 %put NOTE: Export the champion via Model Manager UI (Models → Export → ONNX).;
 %put NOTE: Mount the artifact at ONNX_SEPSIS_MODEL_PATH on the worker.;
