@@ -86,11 +86,12 @@ Nothing below is marked PASS without executed evidence.
 
 | # | Finding | Severity |
 |---|---|---|
-| V1 | **No live SAS Viya access.** Viya for Learners (`vfl-*.engage.sas.com`) issues no standalone Bearer tokens (browser session + `X-Csrf-Token` only). Tier-B is therefore verified only against `mock_viya`. Enterprise OAuth endpoint required — see `docs/SAS_VIYA_ACCESS_SETUP.md`. | **Critical** (external dependency — BLOCKED) |
+| V1 | **CAS REST scoring unverified on the available tenant.** Interactive OAuth Bearer auth **works** on Viya LTS 2026.03 (`vfl-033.engage.sas.com`, `cas-shared-default`); identity/Job Execution/Compute APIs are accessible and `astore.score` succeeded in SAS Studio (`CASUSER.SEPSIS_CHAMPION_ASTORE` → `SEPSIS_TEST_SCORED`). **Not yet verified:** `astin/runAstinScore` existence, the actual CAS REST scoring action/payload, service-level (client-credentials/JWT-bearer) auth, CAS REST scoring over HTTP, Model Repository REST, and egress rules. Studio scoring ≠ REST integration. See `docs/SAS_VIYA_ACCESS_SETUP.md` for the evidence log and remaining checklist. | **Critical** (external dependency — PARTIALLY UNBLOCKED) |
+| V1a | **ASTORE feature contract mismatch.** `SEPSIS_CHAMPION_ASTORE` expects 5 inputs (`HEART_RATE`, `RESPIRATORY_RATE`, `SPO2`, `SYSTOLIC_BP`, `TEMPERATURE`); the platform contract is 4 (`SPO2`, `SYSTOLIC_BP`, `TEMPERATURE`, `WBC`). Live scoring is impossible until one side is retrained/recontracted. | **Critical** |
 | V2 | `viya_rest.py` assumes CAS REST endpoints (`caspg3/actionsets/.../tableUpsertCas`) that are plausible but **unverified against a real Viya** — payload shapes, auth header propagation to CAS, and `astin/runAstinScore` actionset names are unproven. | High |
 | V3 | No SAS Model Manager registry sync — `model_registry` (Postgres) and SAS Model Manager are disconnected; champion/challenger exists only as a boolean column. | High |
 | V4 | No SAS-side scoring service wrapper (Viya microservices / SAS Model Manager scoring API) — only raw CAS REST. | Medium |
-| V5 | SAS training programs do not match the deployed feature contract (B1/I1) — cannot reproduce the ONNX artifact from SAS today. | Critical |
+| V5 | SAS training programs now target the 4-feature serving contract (PR #10) but have **never been executed** on a live Viya — PROC PLM/STORE/CAS syntax is version-validated only by review, not by a run. The deployed `SEPSIS_CHAMPION_ASTORE` still uses the old 5-input schema (see V1a). | High |
 | V6 | No PROC HPFOREST/HPBOOST/GAMPL comparison — model choice is unjustified single Logistic Regression. | Medium |
 
 ## 7. Database & distributed-systems risks
@@ -183,7 +184,7 @@ Nothing below is marked PASS without executed evidence.
 | Requirement | Status |
 |---|---|
 | Reproducible, scientifically evaluated ML | **FAIL** — synthetic/unprovenanced data, no patient-level split, SAS trainer broken |
-| Genuine SAS Viya integration | **BLOCKED** — no Bearer-token-capable Viya access (Learners is session-only) |
+| Genuine SAS Viya integration | **BLOCKED** — interactive OAuth verified on Viya LTS 2026.03; M2M auth + CAS REST scoring unverified; ASTORE contract mismatch (5 vs 4 features) must be resolved |
 | Verified dataset provenance/licensing | **FAIL** — `sepsis_features.csv` provenance unknown |
 | Validated FHIR interoperability | **NOT VERIFIED** — structural validation only, no spec-conformance test |
 | Secure identity & tenant isolation | **PARTIAL** — RLS + OIDC + envelope encryption solid; no rate limiting, no security headers |

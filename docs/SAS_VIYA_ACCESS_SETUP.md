@@ -1,6 +1,6 @@
-# SAS Viya Access Setup — What's Needed for Live Tier-B Scoring
+# SAS Viya Access Setup — Verified Evidence & Remaining Phase-2 Checks
 
-**Status:** BLOCKED on credentials · **Last updated:** 2026-12-04
+**Status:** PARTIALLY UNBLOCKED — interactive OAuth verified; machine-to-machine + CAS REST scoring NOT yet verified · **Last updated:** 2026-12-04
 
 The platform's Tier-B hot path (`HOT_PATH_SCORER=auto|tier_b`) performs live
 scoring against SAS Viya via Cloud Analytic Services (CAS) REST — the
@@ -8,24 +8,90 @@ published scoring artifact is invoked as a CAS actionset; the Model
 Repository is *not* on the scoring path (it is used only for model
 publication/export, a separate step). The adapter is fully implemented
 and tested against a local mock —
-but a **real SAS Viya endpoint with API credentials is required** before it
-can score production traffic.
+but **backend REST scoring against this tenant is not yet verified**.
 
-## What we know about the available environment
+## Verified access evidence (confirmed 2026-12-04)
+
+| Item | Result |
+|---|---|
+| Deployment | SAS Viya for Learners, **LTS 2026.03** at `https://vfl-033.engage.sas.com` |
+| CAS server | `cas-shared-default` |
+| Interactive OAuth Bearer auth | **WORKS** — a Bearer token was obtained and used successfully in an interactive context. (This corrects the earlier assessment that Viya for Learners issues no standalone Bearer tokens; it does issue them for interactive OAuth flows.) |
+| Current-user identity API | Accessible |
+| Job Execution API | Accessible |
+| Compute Contexts API + compute session creation | Accessible |
+| Scoring artifact | `CASUSER.SEPSIS_CHAMPION_ASTORE` exists; `astore.describe` lists **5 inputs: `HEART_RATE`, `RESPIRATORY_RATE`, `SPO2`, `SYSTOLIC_BP`, `TEMPERATURE`** |
+| CAS scoring (SAS Studio) | `astore.score` executed successfully on 3 synthetic rows → `CASUSER.SEPSIS_TEST_SCORED` |
+
+## Explicitly NOT yet verified
+
+- Whether `astin/runAstinScore` (the adapter's default action) **exists** on
+  this tenant, and what the actual supported CAS REST scoring
+  action/payload is (`SAS_VIYA_SCORE_ACTIONSET` / `SAS_VIYA_SCORE_ACTION`
+  are configurable for exactly this reason).
+- Whether **service-level** OAuth — client-credentials or JWT-bearer for a
+  non-interactive backend — is supported, vs. the interactive token flow
+  already proven.
+- **CAS REST scoring** (`POST .../cas-shared-default-http/httpTransaction`
+  or equivalent) using the authenticated API context. SAS Studio `astore.score`
+  success is *not* evidence of REST scoring — it is a different transport.
+- **Model Repository REST** access (`/modelPublicationModels` etc.) and any
+  network egress restrictions on the tenant.
+- Token lifetime/refresh semantics for any service credential.
+
+## Feature-contract discrepancy — must be resolved before live scoring
+
+`SEPSIS_CHAMPION_ASTORE` expects **5 inputs including `HEART_RATE` and
+`RESPIRATORY_RATE`, and no `WBC`**. The platform's serving contract (ONNX
+Tier-A, `sas/models/sepsis_train.sas`, `/api/v1/score` payload) is
+**4 features: `[SPO2, SYSTOLIC_BP, TEMPERATURE, WBC]`**. Before Tier-B can
+score, one of the following must happen:
+
+1. Retrain/publish a champion ASTORE on the platform's 4-feature contract
+   (preferred — keeps one contract across Tier-A/Tier-B), or
+2. Extend the platform contract to the 5-vital ASTORE schema and update
+   the scorer payload, ONNX export contract, and `sepsis_train.sas`.
+
+This is tracked as an open Phase-2 decision; do not score live traffic
+until the contract is aligned.
+
+## What we know about the remaining unknowns
 
 | Item | Finding |
 |---|---|
-| Deployment | SAS Viya for Learners (`vfl-*.engage.sas.com`) — university-affiliated account |
-| Auth for interactive use | Browser session cookies + `X-Csrf-Token` (SAS Logon Manager web flow) |
-| Standalone OAuth Bearer tokens | **Not issued** by Viya for Learners — confirmed empirically; the platform's `Authorization: Bearer` CAS calls cannot authenticate |
-| CAS REST (`cas-shared-default-http`) | Reachable in principle behind the same session auth — no token path available |
-| Model Manager / Model Repository | UI access exists in Studio; REST API access unverified (likely session-bound) |
+| Deployment | SAS Viya for Learners (`vfl-*.engage.sas.com`) — university-affiliated account, LTS 2026.03 |
+| Auth for interactive use | **OAuth Bearer tokens work** in an interactive context |
+| Standalone/machine-to-machine tokens | **Unverified** — client-credentials and JWT-bearer support unknown on this tenant |
+| CAS REST (`cas-shared-default-http`) | Actionsets reachable in principle; scoring action/payload unverified |
+| Model Manager / Model Repository | UI access exists in Studio; REST API access unverified |
 
-**Conclusion:** Viya for Learners is a *learning* environment. It does not
-expose the service-account/OAuth surface that a server-to-server scoring
-integration requires. This is an intentional SAS restriction, not a
-misconfiguration — it must not be bypassed (no cookie/session scraping,
-no credential sharing).
+## Remaining Phase-2 verification checklist
+
+Each item below must be verified **with evidence** (sanitized request/
+response, no tokens/PHI) before Tier-B is declared integrated:
+
+1. **Scoring action discovery** — enumerate CAS actionsets on
+   `cas-shared-default` and confirm whether `astin/runAstinScore` exists;
+   if not, identify the supported action (e.g. an `astore` actionset or
+   Model Studio publish-score action) and record its exact request
+   payload. Result feeds `SAS_VIYA_SCORE_ACTIONSET`/`_ACTION`.
+2. **CAS REST scoring proof** — issue a `cas-shared-default-http`
+   `table`/`action` transaction via REST (not Studio) that scores a
+   small synthetic table through the champion ASTORE; confirm output
+   table contents and ROW_ID correlation.
+3. **Service auth** — determine whether client-credentials or JWT-bearer
+   is supported for non-interactive callers; if only interactive tokens
+   exist, document token lifetime and whether a refresh flow is usable
+   for a backend (long-lived interactive tokens are not acceptable for
+   production).
+4. **Model Repository REST** — check `/modelPublicationModels` (or the
+   LTS-2026.03 equivalent) accessibility with the same auth context;
+   record separately from scoring since it is not on the hot path.
+5. **Egress** — confirm the hosting environment can reach
+   `vfl-033.engage.sas.com` (no IP allowlist/VPN requirement) or document
+   the required network path.
+6. **Contract alignment** — resolve the 5-input ASTORE vs 4-feature
+   platform contract discrepancy (see above) before any live scoring.
 
 ## What the platform needs (exact requirements)
 
