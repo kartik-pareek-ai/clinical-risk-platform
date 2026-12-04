@@ -9,6 +9,7 @@ EHR integration or the clinical dashboard's manual-entry form).
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import uuid
 from typing import Any
@@ -74,9 +75,22 @@ async def score_patient(
     scorer: SyncScorer = Depends(get_scorer),
     auditor: ScoreAuditor = Depends(get_auditor),
 ) -> dict[str, Any]:
+    # Stream-read with a hard byte cap — a score request is a handful of
+    # vitals, so anything large is either abuse or a mistake.
+    from app.fhir.validator import MAX_PAYLOAD_BYTES
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_PAYLOAD_BYTES:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Payload too large"
+            )
+        chunks.append(chunk)
     try:
-        payload = await request.json()
-    except Exception as exc:
+        payload = json.loads(b"".join(chunks))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid JSON body") from exc
     if not isinstance(payload, dict):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Body must be a JSON object")

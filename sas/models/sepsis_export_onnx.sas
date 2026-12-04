@@ -35,5 +35,19 @@
    The scorer input contract is exactly 4 float32 features in the order
    above — verify metadata.json matches before building. */
 
+/* Verify the stored item-store model is restorable before exporting --
+   PROC LOGISTIC STORE writes an item store in a SAS-engine library,
+   NOT a CAS table, so CASUTIL CONTENTS cannot see it. A zero-row
+   PROC PLM SCORE is the cheapest existence/restore check. */
+proc plm restore=SASMODELS.SEPSIS_LR_MODEL;
+   score data=CASUSER.SEPSIS_FEATURES(obs=0)
+         out=WORK._model_check
+         predicted=P_SEPSIS_ONSET1 / ilink;
+run;
+
+%put NOTE: If the restore above succeeded, the champion is intact.;
+%put NOTE: Confirm nvars=4 [SPO2,SYSTOLIC_BP,TEMPERATURE,WBC] matches;
+%put NOTE: the ONNX export metadata before shipping the artifact.;
+
 %put NOTE: Export the champion via Model Manager UI (Models → Export → ONNX).;
 %put NOTE: Mount the artifact at ONNX_SEPSIS_MODEL_PATH on the worker.;
