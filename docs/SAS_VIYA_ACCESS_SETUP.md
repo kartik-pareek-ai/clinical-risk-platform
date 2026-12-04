@@ -3,8 +3,11 @@
 **Status:** BLOCKED on credentials · **Last updated:** 2026-12-04
 
 The platform's Tier-B hot path (`HOT_PATH_SCORER=auto|tier_b`) performs live
-scoring against SAS Viya via Cloud Analytic Services (CAS) REST and the
-Model Repository. It is fully implemented and tested against a local mock —
+scoring against SAS Viya via Cloud Analytic Services (CAS) REST — the
+published scoring artifact is invoked as a CAS actionset; the Model
+Repository is *not* on the scoring path (it is used only for model
+publication/export, a separate step). The adapter is fully implemented
+and tested against a local mock —
 but a **real SAS Viya endpoint with API credentials is required** before it
 can score production traffic.
 
@@ -35,7 +38,9 @@ provided by whoever administers the Viya deployment:
    - SAS Logon Manager OAuth 2.0 authorization server enabled
    - A **confidential OAuth client** registered for this application
      (authorization-code or client-credentials grant)
-   - Scopes: `cas` (Cloud Analytic Services) and `modelRepository`
+   - Scopes: `cas` (Cloud Analytic Services — required for scoring);
+     `modelRepository` only if model publication/export via REST is
+     also wanted (not required for scoring)
 2. From the admin, we need:
    - `SAS_VIYA_BASE_URL` — e.g. `https://viya.example.com`
    - OAuth client credentials → exchanged for a Bearer token, **or** a
@@ -57,25 +62,28 @@ Ask the university SAS administrator to confirm/provide **all** of:
 3. Whether **CAS access is enabled for API clients** (not just Studio
    users) — `cas-shared-default-http` actionset permissions.
 4. Whether the account can publish to **Model Manager** and expose the
-   model via the **Model Repository REST API**
-   (`/modelRepository/models/...`).
+   model artifact (separate from scoring — the scorer only needs the
+   published `.astore` name in CAS).
 5. The correct **token endpoint** (e.g.
    `https://<tenant>/SASLogon/oauth/token`) and required scopes/audience.
 6. Network egress allowance from the hosting environment to the Viya
    tenant (many university tenants are IP-allowlisted or VPN-only).
 
 If any of (1)–(3) is "no," Tier-B live scoring is **not possible** on
-that tenant — the honest fallback is `HOT_PATH_SCORER=auto` serving
-Tier-A ONNX, which the platform already does safely **provided the ONNX
-artifact (`models/sepsis_tier_a.onnx`) is present**; with neither Viya
-nor the artifact configured, `/api/v1/score` returns 503 by design.
+that tenant — the fallback is `HOT_PATH_SCORER=auto` serving Tier-A
+ONNX when the ONNX artifact (`models/sepsis_tier_a.onnx`) is present.
+This is a technical fallback only — Tier-A is **not clinically
+validated**, and clinical validation remains required before clinical
+use. With neither Viya nor the artifact configured, `/api/v1/score`
+returns 503 by design.
 
 ## Exact request to send the administrator
 
 > We are building a clinical decision-support integration that scores
 > patient vitals through SAS Viya. Our service needs **machine-to-machine
-> API access** to (a) CAS for batch scoring via the `astin` actionset and
-> (b) the SAS Model Repository for the published sepsis model artifact.
+> API access** to CAS for batch scoring via the `astin` actionset
+> (required), and optionally the SAS Model Repository if the model is to
+> be published/exported via REST (not required for scoring).
 >
 > Please confirm:
 > 1. Does this Viya deployment support OAuth2 client-credentials (or JWT
@@ -84,8 +92,9 @@ nor the artifact configured, `/api/v1/score` returns 503 by design.
 >    account token endpoint + credentials?
 > 3. Is `cas-shared-default-http` (CAS actionsets) accessible to API
 >    clients, and which CASLIB should scoring tables use?
-> 4. Can the sepsis model be published to Model Manager and exposed via
->    `/modelRepository` REST?
+> 4. (Optional, not needed for scoring) Can the model also be published
+>    to Model Manager / exposed via `/modelRepository` REST for
+>    lifecycle management?
 > 5. What are the network/egress requirements (IP allowlist, VPN)?
 >
 > We do **not** need interactive user credentials — only a service-level
