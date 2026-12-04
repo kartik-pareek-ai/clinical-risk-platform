@@ -127,10 +127,11 @@ async def run_action(session_id: str, action_name: str, request: Request) -> dic
     if action_name == "table.fetch":
         caslib = args.get("caslib", "CASUSER")
         tbl = str(args.get("table", ""))
-        count = int(args.get("count", 0) or 0)
-        rows = _CAS_TABLES.get(_qualified(caslib, tbl), [])
-        if count:
-            rows = rows[:count]
+        # Documented table.fetch row limits: `to` = last-row ordinal
+        # (default 20), `maxRows` = cap (default 1000).
+        to = int(args.get("to", 20) or 20)
+        max_rows = int(args.get("maxRows", 1000) or 1000)
+        rows = _CAS_TABLES.get(_qualified(caslib, tbl), [])[: min(to, max_rows)]
         # table.fetch returns the table inside results.value
         return {"status": 0, "results": {"value": {"data": rows}}}
 

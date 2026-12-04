@@ -241,10 +241,17 @@ class ViyaRestAdapter:
     ) -> list[dict[str, Any]]:
         """Read a CAS table back through table.fetch in the owning
         session — CAS REST v4 has no GET /cas/tables/{caslib}/{name}
-        data endpoint. `count` requests enough rows for the batch."""
+        data endpoint. `to` is the documented last-row ordinal (default
+        20) and `maxRows` the row cap (default 1000); both are set so a
+        full batch is always returned."""
         body = await self._run_action(
             session_id, "table.fetch",
-            {"caslib": caslib, "table": f"{caslib}.{name}", "count": n_rows},
+            {
+                "caslib": caslib,
+                "table": f"{caslib}.{name}",
+                "to": n_rows,
+                "maxRows": n_rows,
+            },
         )
         rows = self._extract_rows(body)
         if rows is None:
