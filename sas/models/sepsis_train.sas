@@ -50,23 +50,35 @@ run;
 cas;
 
 /* 2. Patient-level partition ------------------------------------------
-   Sort by PATIENT_TOKEN, then number distinct patients in sort order;
-   every 5th patient goes to VALIDATION (~20%). Because all windows of
-   a patient share PATIENT_TOKEN, they share the same bucket — the
-   holdout contains no record seen in training, and the assignment is
-   deterministic for a given input table. */
-proc sort data=CASUSER.SEPSIS_FEATURES
-          out=CASUSER.SEPSIS_FEATURES_BYPT;
+   Done entirely in the SAS engine (WORK), NOT in CAS, for two
+   reasons: PROC SORT cannot write a CAS table from a CAS source, and
+   a CAS DATA step is multi-threaded so a retained counter would
+   number patients per-thread, not globally.
+
+   Steps: pull features into WORK → sort by PATIENT_TOKEN → number
+   distinct patients in sort order → every 5th patient goes to
+   VALIDATION (~20%) → upload the partition back to CAS. Because all
+   windows of a patient share PATIENT_TOKEN, they share a bucket —
+   the holdout contains no record seen in training. */
+data WORK.SEPSIS_FEATURES;
+   set CASUSER.SEPSIS_FEATURES;
+run;
+
+proc sort data=WORK.SEPSIS_FEATURES out=WORK.SEPSIS_FEATURES_BYPT;
    by PATIENT_TOKEN;
 run;
 
-data CASUSER.SEPSIS_PARTITION;
-   set CASUSER.SEPSIS_FEATURES_BYPT;
+data WORK.SEPSIS_PARTITION;
+   set WORK.SEPSIS_FEATURES_BYPT;
    by PATIENT_TOKEN;
    retain patient_seq;
    length PARTITION $10;
    if first.PATIENT_TOKEN then patient_seq + 1;
    PARTITION = ifc(mod(patient_seq,5)=0,'VALIDATION','TRAIN');
+run;
+
+data CASUSER.SEPSIS_PARTITION;
+   set WORK.SEPSIS_PARTITION;
 run;
 
 /* 3. Fit champion model on TRAIN only ---------------------------------
