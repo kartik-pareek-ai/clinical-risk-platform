@@ -17,6 +17,7 @@ but **backend REST scoring against this tenant is not yet verified**.
 | Deployment | SAS Viya for Learners, **LTS 2026.03** at `https://vfl-033.engage.sas.com` |
 | CAS server | `cas-shared-default` |
 | Interactive OAuth Bearer auth | **WORKS** — a Bearer token was obtained and used successfully in an interactive context. (This corrects the earlier assessment that Viya for Learners issues no standalone Bearer tokens; it does issue them for interactive OAuth flows.) |
+| OAuth discovery (`GET /`) | HTTP 200; advertises token endpoint `/SASLogon/oauth/token` with `grantTypes`: `client_credentials`, `authorization_code`, `refresh_token`, `password`, and others. **`client_credentials` is advertised but a usable registered client is NOT yet confirmed.** |
 | Current-user identity API | Accessible |
 | Job Execution API | Accessible |
 | Compute Contexts API + compute session creation | Accessible |
@@ -32,9 +33,11 @@ but **backend REST scoring against this tenant is not yet verified**.
 - Whether **service-level** OAuth — client-credentials or JWT-bearer for a
   non-interactive backend — is supported, vs. the interactive token flow
   already proven.
-- **CAS REST scoring** (`POST .../cas-shared-default-http/httpTransaction`
-  or equivalent) using the authenticated API context. SAS Studio `astore.score`
+- **CAS REST scoring** (`cas-shared-default-http` action transactions)
+  using the authenticated API context. SAS Studio `astore.score`
   success is *not* evidence of REST scoring — it is a different transport.
+  CAS REST attempts so far return **404**, meaning the base path is
+  wrong — see "CAS REST routing" below before retrying.
 - **Model Repository REST** access (`/modelPublicationModels` etc.) and any
   network egress restrictions on the tenant.
 - Token lifetime/refresh semantics for any service credential.
@@ -65,13 +68,50 @@ until the contract is aligned.
 | CAS REST (`cas-shared-default-http`) | Actionsets reachable in principle; scoring action/payload unverified |
 | Model Manager / Model Repository | UI access exists in Studio; REST API access unverified |
 
+## CAS REST routing — why attempts 404 and what to try
+
+Per SAS documentation, CAS REST is exposed on Viya through **two**
+possible routes; the 404s almost certainly mean the wrong base path was
+used, not that CAS REST is unavailable:
+
+1. **HTTP ingress path (most common on Viya):**
+   `https://vfl-033.engage.sas.com/cas-shared-default-http/`
+   CAS REST endpoints hang off this prefix, e.g.:
+   - `GET .../cas-shared-default-http/cas/nodeNames`
+   - `GET .../cas-shared-default-http/cas/actions` (lists actionsets)
+   - `POST .../cas-shared-default-http/cas/sessions` then
+     `POST .../cas-shared-default-http/cas/sessions/{id}/actions/{actionName}`
+   SWAT connects to exactly this URL form.
+2. **Viya proxy route:** `https://{viya-host}/cas/...` per the CAS REST
+   API reference (`POST /cas/cas/sessions` → full path
+   `https://vfl-033.engage.sas.com/cas/cas/sessions`).
+3. **Direct CAS REST port:** `http://<cas-controller>:8777` — internal
+   cluster only; not reachable from outside the Viya deployment.
+
+The ingress can be disabled by the Viya administrator
+(`cas-disable-http-ingress.yaml`), so a 404 on both (1) and (2) would
+indicate that — an admin question, not a client bug.
+
+### Probe sequence (authenticated, sanitized)
+
+```
+GET  https://vfl-033.engage.sas.com/cas-shared-default-http/cas/nodeNames
+GET  https://vfl-033.engage.sas.com/cas-shared-default-http/cas/actions
+GET  https://vfl-033.engage.sas.com/cas/cas/nodeNames        # alt route
+```
+
+A 200 on `nodeNames` proves CAS REST reachability; `cas/actions` then
+enumerates the real actionsets so the scoring action can be identified
+from evidence instead of guessing `astin/runAstinScore`.
+
 ## Remaining Phase-2 verification checklist
 
 Each item below must be verified **with evidence** (sanitized request/
 response, no tokens/PHI) before Tier-B is declared integrated:
 
-1. **Scoring action discovery** — enumerate CAS actionsets on
-   `cas-shared-default` and confirm whether `astin/runAstinScore` exists;
+1. **Scoring action discovery** — first prove CAS REST reachability with
+   the probe sequence above, then enumerate actionsets via
+   `cas/actions` and confirm whether `astin/runAstinScore` exists;
    if not, identify the supported action (e.g. an `astore` actionset or
    Model Studio publish-score action) and record its exact request
    payload. Result feeds `SAS_VIYA_SCORE_ACTIONSET`/`_ACTION`.
