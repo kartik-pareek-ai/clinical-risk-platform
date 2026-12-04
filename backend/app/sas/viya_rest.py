@@ -16,7 +16,7 @@ TRANSPORT (CAS REST v4, per developer.sas.com/rest-apis/cas-v4):
   DELETE {prefix}cas/sessions/{id}?command=endSession → teardown
 
 STILL UNVERIFIED (documented in docs/SAS_VIYA_ACCESS_SETUP.md):
-  - `astore.score` argument names (`model`, `table`, `casOut`,
+  - `astore.score` argument names (`rstore`, `table`, `casOut`,
     `copyVars`) — best-guess per CAS action conventions; override via
     SAS_VIYA_ASTORE_NAME / SAS_VIYA_SCORE_EXTRA_ARGS if the tenant
     differs.
@@ -321,7 +321,10 @@ class ViyaRestAdapter:
                 "copyVars": ["ROW_ID", "patient_token"],
             }
             if self.settings.sas_viya_astore_name:
-                args["model"] = self.settings.sas_viya_astore_name
+                # astore.score takes the store under `rstore`, not
+                # `model` — sending the wrong key leaves the action
+                # with no store to evaluate.
+                args["rstore"] = self.settings.sas_viya_astore_name
             extra = (self.settings.sas_viya_score_extra_args or "").strip()
             if extra:
                 merged = json.loads(extra)
