@@ -22,11 +22,12 @@ import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, roc_auc_score
-from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from skl2onnx import to_onnx
 from skl2onnx.common.data_types import FloatTensorType
+
+from evaluate import patient_partition
 
 FEATURES = ["SPO2", "SYSTOLIC_BP", "TEMPERATURE", "WBC"]
 TARGET = "SEPSIS_ONSET"
@@ -52,7 +53,6 @@ def main() -> None:
     if missing_cols:
         raise SystemExit(f"CSV missing required columns: {missing_cols}")
 
-    X = df[FEATURES].astype(np.float32)
     y = df[TARGET].astype(int)
     print(f"Loaded {len(df)} rows from {data_path}")
     print(f"Class balance: {y.value_counts().to_dict()}")
@@ -60,9 +60,18 @@ def main() -> None:
     if y.nunique() < 2:
         raise SystemExit("SEPSIS_ONSET has a single class — cannot train.")
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.25, random_state=42, stratify=y
-    )
+    # Patient-level split identical to sepsis_train.sas / evaluate.py:
+    # sorted PATIENT_TOKEN, every 5th patient -> holdout. No patient
+    # contributes rows to both sides (no leakage).
+    part = patient_partition(df)
+    train_df = df[part == "TRAIN"]
+    test_df = df[part == "VALIDATION"]
+    X_train = train_df[FEATURES].astype(np.float32)
+    y_train = train_df[TARGET].astype(int)
+    X_test = test_df[FEATURES].astype(np.float32)
+    y_test = test_df[TARGET].astype(int)
+    print(f"Split: {len(X_train)} train / {len(X_test)} holdout rows "
+          f"({test_df['PATIENT_TOKEN'].nunique()} holdout patients)")
 
     model = Pipeline([
         ("scaler", StandardScaler()),
