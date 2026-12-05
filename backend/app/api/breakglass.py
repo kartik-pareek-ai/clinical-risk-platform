@@ -163,7 +163,10 @@ async def reidentify(
             )
         await _audit(
             conn, principal.tenant_id, principal.sub, "phi.reidentify",
-            f"patient:{body.patient_token}",
+            # object_ref is stored plaintext (payload is hash-only), so
+            # the authorizing grant id must live here for auditors to
+            # associate a re-identification with its grant.
+            f"patient:{body.patient_token}:grant:{grant['id']}",
             {"grant_id": str(grant["id"]),
              "expires_at": grant["expires_at"].isoformat()
              if hasattr(grant["expires_at"], "isoformat")
