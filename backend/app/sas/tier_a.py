@@ -65,9 +65,12 @@ class TierAScorer:
         self._session = None
         self._session_lock = threading.Lock()
         self._expected_sha256 = (expected_sha256 or "").strip().lower()
-        # Version is resolved from the artifact sidecar at load so a
-        # re-exported model reports its real provenance, not a constant.
-        self._model_version = _MODEL_VERSION
+        # Version comes from the artifact sidecar. Resolved eagerly so
+        # the incomplete-vitals fallback path — which never loads the
+        # session — reports the same provenance as scored requests.
+        from app.sas.model_artifact import artifact_version
+
+        self._model_version = artifact_version(self.model_path, _MODEL_VERSION)
 
     @property
     def available(self) -> bool:
@@ -86,7 +89,6 @@ class TierAScorer:
                     f"ONNX model not found: {self.model_path}"
                 )
             from app.sas.model_artifact import (
-                artifact_version,
                 read_verified_artifact,
                 validate_model_inputs,
             )
@@ -105,9 +107,6 @@ class TierAScorer:
             session = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
             validate_model_inputs(
                 session, expected_width=len(FEATURE_ORDER), task="sepsis-tier-a"
-            )
-            self._model_version = artifact_version(
-                self.model_path, _MODEL_VERSION
             )
             self._session = session
             return self._session
