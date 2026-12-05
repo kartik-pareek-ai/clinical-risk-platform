@@ -8,14 +8,15 @@ a pure inference runtime. Falls back cleanly when the artifact is absent.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from app.config import Settings
 from app.sas.base import ScoreResult, risk_band
 from app.sas.model_artifact import (
     artifact_version,
+    read_verified_artifact,
     validate_model_inputs,
-    verify_artifact,
 )
 
 
@@ -40,11 +41,16 @@ class OnnxScoringAdapter:
             return self._session
         if not self.available:
             raise RuntimeError(f"ONNX model not found at {self.model_path}")
+        # Read the artifact once: when a digest is pinned the verified
+        # bytes are what get loaded — the path is never reopened, so a
+        # swapped file cannot bypass the check (TOCTOU).
         if self._expected_sha256:
-            verify_artifact(self.model_path, self._expected_sha256)
+            data = read_verified_artifact(self.model_path, self._expected_sha256)
+        else:
+            data = Path(self.model_path).read_bytes()
         import onnxruntime as ort  # optional dependency — imported lazily
 
-        session = ort.InferenceSession(self.model_path, providers=["CPUExecutionProvider"])
+        session = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
         # Contract check: the export must take exactly the feature
         # vector width we score with. A width mismatch is an artifact
         # bug — fail at load, not mid-batch.

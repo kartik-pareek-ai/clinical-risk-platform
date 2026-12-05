@@ -29,26 +29,36 @@ from typing import Any
 _VERSION_KEYS = ("modelVersion", "version", "sasModelVersion", "model version")
 
 
+def artifact_sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def artifact_sha256(path: str | Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    return artifact_sha256_bytes(Path(path).read_bytes())
 
 
-def verify_artifact(path: str | Path, expected_sha256: str) -> None:
-    """Fail closed when the artifact digest does not match the pinned
-    value. Empty/whitespace expected values are rejected by the caller
-    (settings layer), not skipped here."""
+def read_verified_artifact(path: str | Path, expected_sha256: str) -> bytes:
+    """Read the artifact ONCE and verify the digest over those exact
+    bytes. Callers must pass the returned bytes to the runtime — never
+    reopen the path, or a swapped file could bypass the check (TOCTOU).
+    """
+    data = Path(path).read_bytes()
     expected = expected_sha256.strip().lower()
-    actual = artifact_sha256(path)
+    actual = artifact_sha256_bytes(data)
     if actual != expected:
         raise RuntimeError(
             f"ONNX artifact integrity check failed for {path}: "
             f"expected sha256 {expected[:16]}…, got {actual[:16]}…. "
             "Refusing to load an unverified model artifact."
         )
+    return data
+
+
+def verify_artifact(path: str | Path, expected_sha256: str) -> None:
+    """Fail closed when the artifact digest does not match the pinned
+    value. Empty/whitespace expected values are rejected by the caller
+    (settings layer), not skipped here."""
+    read_verified_artifact(path, expected_sha256)
 
 
 def load_artifact_metadata(path: str | Path) -> dict[str, Any]:
@@ -84,19 +94,32 @@ def artifact_version(path: str | Path, default: str) -> str:
 
 
 def validate_model_inputs(session: Any, expected_width: int, task: str) -> None:
-    """Assert the loaded ONNX model's first input is a 2-D float tensor
-    of the contract width. Catches width-mismatched exports (e.g. the
-    old 6-feature artifact) at load time instead of scoring time."""
+    """Assert the loaded ONNX model's first input is a rank-2
+    ``tensor(float)`` of the contract width. Both scoring paths feed
+    float32 ``[batch, width]`` arrays, so anything else — wrong dtype,
+    wrong rank, wrong width — is an artifact bug that must fail at
+    load time, not mid-batch."""
     inputs = session.get_inputs()
     if not inputs:
         raise RuntimeError(f"ONNX model for {task} exposes no inputs")
     inp = inputs[0]
+    in_type = getattr(inp, "type", None)
+    if in_type != "tensor(float)":
+        raise RuntimeError(
+            f"ONNX model for {task} input type is {in_type!r}, "
+            "expected 'tensor(float)'"
+        )
     shape = getattr(inp, "shape", None) or []
+    # Rank must be exactly 2 — both loaders feed [batch, features].
     # shape like [None, 4] or ['batch', 4]; the last dim is the width.
-    if len(shape) >= 2:
-        width = shape[-1]
-        if isinstance(width, int) and width != expected_width:
-            raise RuntimeError(
-                f"ONNX model for {task} expects {width} features, "
-                f"contract requires {expected_width}"
-            )
+    if len(shape) != 2:
+        raise RuntimeError(
+            f"ONNX model for {task} input rank is {len(shape)}, "
+            "expected 2 ([batch, features])"
+        )
+    width = shape[-1]
+    if isinstance(width, int) and width != expected_width:
+        raise RuntimeError(
+            f"ONNX model for {task} expects {width} features, "
+            f"contract requires {expected_width}"
+        )

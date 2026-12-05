@@ -1,6 +1,5 @@
 import hashlib
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -68,13 +67,14 @@ def test_load_artifact_metadata_ignores_malformed(tmp_path):
 
 
 class _FakeInput:
-    def __init__(self, shape):
+    def __init__(self, shape, type_="tensor(float)"):
         self.shape = shape
+        self.type = type_
 
 
 class _FakeSession:
-    def __init__(self, shape):
-        self._inputs = [SimpleNamespace(shape=shape)]
+    def __init__(self, shape, type_="tensor(float)"):
+        self._inputs = [_FakeInput(shape, type_)]
 
     def get_inputs(self):
         return self._inputs
@@ -82,11 +82,26 @@ class _FakeSession:
 
 def test_validate_model_inputs_accepts_contract_width():
     validate_model_inputs(_FakeSession([None, 4]), expected_width=4, task="t")
+    validate_model_inputs(_FakeSession(["batch", 4]), expected_width=4, task="t")
 
 
 def test_validate_model_inputs_rejects_wrong_width():
     with pytest.raises(RuntimeError, match="expects 6 features"):
         validate_model_inputs(_FakeSession([None, 6]), expected_width=4, task="t")
+
+
+def test_validate_model_inputs_rejects_wrong_dtype():
+    with pytest.raises(RuntimeError, match="tensor\\(float\\)"):
+        validate_model_inputs(
+            _FakeSession([None, 4], type_="tensor(double)"),
+            expected_width=4, task="t",
+        )
+
+
+def test_validate_model_inputs_rejects_wrong_rank():
+    for shape in ([4], [None, 1, 4]):
+        with pytest.raises(RuntimeError, match="rank is"):
+            validate_model_inputs(_FakeSession(shape), expected_width=4, task="t")
 
 
 def test_onnx_adapter_refuses_mismatched_artifact(tmp_path):

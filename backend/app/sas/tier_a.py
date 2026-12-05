@@ -85,20 +85,24 @@ class TierAScorer:
                 raise ModelUnavailableError(
                     f"ONNX model not found: {self.model_path}"
                 )
-            if self._expected_sha256:
-                from app.sas.model_artifact import verify_artifact
-
-                verify_artifact(self.model_path, self._expected_sha256)
-            import onnxruntime as ort
-
-            session = ort.InferenceSession(
-                str(self.model_path), providers=["CPUExecutionProvider"]
-            )
             from app.sas.model_artifact import (
                 artifact_version,
+                read_verified_artifact,
                 validate_model_inputs,
             )
 
+            # Read once: pinned digests are verified over these exact
+            # bytes and the same bytes go to the runtime (no TOCTOU
+            # window between check and load).
+            if self._expected_sha256:
+                data = read_verified_artifact(
+                    self.model_path, self._expected_sha256
+                )
+            else:
+                data = self.model_path.read_bytes()
+            import onnxruntime as ort
+
+            session = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
             validate_model_inputs(
                 session, expected_width=len(FEATURE_ORDER), task="sepsis-tier-a"
             )
