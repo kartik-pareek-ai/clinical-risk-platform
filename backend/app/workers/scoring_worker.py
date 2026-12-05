@@ -32,6 +32,9 @@ PENDING_IDLE_MS = 30_000
 # Entries delivered this many times without success are poison — DLQ
 # and ack instead of reclaiming forever.
 PENDING_MAX_DELIVERIES = 5
+# A poison entry is only purged after also sitting idle this long —
+# proves no replica is actively scoring it (deliveries alone don't).
+PURGE_MIN_IDLE_MS = 600_000
 
 
 async def _score_batch(settings, adapter, batch: list[tuple[str, dict[str, Any]]]):
@@ -89,9 +92,10 @@ async def _purge_poison_pending(r, stream: str, tenant_id: str) -> None:
         try:
             mid = entry["message_id"]
             deliveries = entry["times_delivered"]
+            idle = entry["time_since_delivered"]
         except (KeyError, TypeError):
             continue
-        if deliveries >= PENDING_MAX_DELIVERIES:
+        if deliveries >= PENDING_MAX_DELIVERIES and idle >= PURGE_MIN_IDLE_MS:
             log.warning("poison pending message %s on %s", mid, stream)
             await _dlq(tenant_id, mid, "", "max pending deliveries exceeded")
             await r.xack(stream, GROUP, mid)
@@ -168,10 +172,30 @@ async def _process_entries(
             await r.xack(stream, GROUP, mid)
 
 
+async def _require_dedupe_index() -> None:
+    """Fail fast if migration 003 hasn't been applied — without the
+    unique index the ON CONFLICT target doesn't exist, every batch
+    errors, and entries get DLQ'd/acked as if scored."""
+    from app.db.pool import get_pool
+
+    exists = await get_pool().fetchval(
+        "SELECT 1 FROM pg_indexes "
+        "WHERE schemaname = 'public' "
+        "AND indexname = 'risk_scores_event_dedupe'"
+    )
+    if not exists:
+        raise RuntimeError(
+            "risk_scores_event_dedupe index missing — apply "
+            "db/migrations/003_risk_scores_event_dedupe.sql before "
+            "starting the scoring worker"
+        )
+
+
 async def run_forever() -> None:
     settings = get_settings()
     await create_pool(settings)
     await create_redis(settings)
+    await _require_dedupe_index()
     adapter = get_scoring_adapter(settings)
     r = get_redis()
     work_secret = settings.work_envelope_secret

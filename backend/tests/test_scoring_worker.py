@@ -61,18 +61,22 @@ async def test_reclaim_empty_on_error():
 async def test_purge_dlqs_high_delivery_entries(patched_dlq):
     patched_dlq._pending = [
         {"message_id": "1-1", "consumer": "worker-1",
-         "time_since_delivered": 90_000,
+         "time_since_delivered": 700_000,
          "times_delivered": sw.PENDING_MAX_DELIVERIES},   # poison
         {"message_id": "2-1", "consumer": "worker-1",
          "time_since_delivered": 90_000, "times_delivered": 2},  # retryable
         {"message_id": "3-1", "consumer": "worker-1",
-         "time_since_delivered": 5_000, "times_delivered": 9},   # young idle, high deliveries
+         "time_since_delivered": 700_000, "times_delivered": 9},   # stale + high deliveries
+        {"message_id": "4-1", "consumer": "worker-1",
+         "time_since_delivered": 5_000, "times_delivered": 9},     # actively scored — keep
     ]
     await sw._purge_poison_pending(patched_dlq, "score:t1", "t1")
-    # deliveries >= MAX → dlq+ack; entry 3 has deliveries 9 → also purged
+    # deliveries >= MAX and idle >= PURGE_MIN_IDLE_MS → dlq+ack
     assert patched_dlq.dlq_writes, "expected DLQ writes"
     assert patched_dlq.acked, "expected acks"
-    assert all(mid in ("1-1", "3-1") for ids in patched_dlq.acked for mid in ids)
+    purged = [mid for ids in patched_dlq.acked for mid in ids]
+    assert "1-1" in purged and "3-1" in purged
+    assert "2-1" not in purged and "4-1" not in purged  # 4-1 idle too short
 
 
 @pytest.mark.asyncio

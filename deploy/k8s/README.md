@@ -53,6 +53,20 @@ First Postgres boot runs `backend/db/init/*` (mounted via the `db-init`
 ConfigMap) to create the `app`/`audit_writer`/`phi_reader` roles, the
 RLS schema, and the outbox tables.
 
+**Existing databases:** `db/init/*` only runs on first boot. After
+upgrading, apply pending migrations in order as the schema owner, e.g.:
+
+```bash
+kubectl -n clinical-risk exec deploy/postgres -- \
+  psql -U postgres -d clinical_risk \
+  -f /docker-entrypoint-initdb.d/../migrations/003_risk_scores_event_dedupe.sql
+```
+
+(or run `psql "$OWNER_DATABASE_URL" -f backend/db/migrations/<file>.sql`
+from a machine with DB access). The scoring worker refuses to start
+until `risk_scores_event_dedupe` exists, so a missed migration stops
+consumption rather than silently dropping scores.
+
 ## Notes
 
 - **Data tier is single-replica** for self-contained deploys. In
