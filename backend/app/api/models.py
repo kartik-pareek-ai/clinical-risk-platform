@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
+import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
@@ -91,15 +92,24 @@ async def _promote(
         """,
         tenant_id, model_id, task,
     )
-    row = await conn.fetchrow(
-        f"""
-        UPDATE model_registry
-        SET champion_flag = true, promoted_at = now()
-        WHERE tenant_id = $1 AND model_id = $2 AND version = $3 AND task = $4
-        RETURNING {_COLS}
-        """,
-        tenant_id, model_id, version, task,
-    )
+    try:
+        row = await conn.fetchrow(
+            f"""
+            UPDATE model_registry
+            SET champion_flag = true, promoted_at = now()
+            WHERE tenant_id = $1 AND model_id = $2 AND version = $3 AND task = $4
+            RETURNING {_COLS}
+            """,
+            tenant_id, model_id, version, task,
+        )
+    except asyncpg.UniqueViolationError as exc:
+        # model_registry_one_champion: a concurrent promotion committed
+        # first. The whole tenant_conn transaction rolls back, so the
+        # demote above is undone too — no zero/two-champion window.
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Concurrent promotion in progress for {model_id} ({task}); retry",
+        ) from exc
     if row is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -139,6 +149,22 @@ async def register_model(
     principal: Principal = Depends(require_role("admin")),
 ) -> dict[str, Any]:
     async with tenant_conn(principal.tenant_id) as conn:
+        # `task` is immutable per (model_id, version): re-registering a
+        # champion under a different task would move the champion flag
+        # into a group it was never promoted for.
+        existing = await conn.fetchrow(
+            """
+            SELECT task FROM model_registry
+            WHERE tenant_id = $1 AND model_id = $2 AND version = $3
+            """,
+            principal.tenant_id, body.model_id, body.version,
+        )
+        if existing is not None and existing["task"] != body.task:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"{body.model_id}@{body.version} is already registered "
+                f"under task '{existing['task']}'",
+            )
         row = await conn.fetchrow(
             f"""
             INSERT INTO model_registry
@@ -146,8 +172,7 @@ async def register_model(
                  challenger_flag, artifact_uri, metrics)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
             ON CONFLICT (tenant_id, model_id, version) DO UPDATE
-            SET task = EXCLUDED.task,
-                artifact_uri = EXCLUDED.artifact_uri,
+            SET artifact_uri = EXCLUDED.artifact_uri,
                 metrics = EXCLUDED.metrics,
                 challenger_flag = EXCLUDED.challenger_flag
             RETURNING {_COLS}
@@ -198,6 +223,7 @@ async def rollback_model(
             SELECT {_COLS} FROM model_registry
             WHERE tenant_id = $1 AND model_id = $2 AND task = $3
               AND champion_flag
+            FOR UPDATE
             """,
             principal.tenant_id, model_id, task,
         )
@@ -211,8 +237,10 @@ async def rollback_model(
             SELECT {_COLS} FROM model_registry
             WHERE tenant_id = $1 AND model_id = $2 AND task = $3
               AND NOT champion_flag
-            ORDER BY promoted_at DESC NULLS LAST, created_at DESC
+              AND promoted_at IS NOT NULL
+            ORDER BY promoted_at DESC, created_at DESC
             LIMIT 1
+            FOR UPDATE
             """,
             principal.tenant_id, model_id, task,
         )

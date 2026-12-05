@@ -97,15 +97,17 @@ def test_list_models_returns_rows(harness):
 
 def test_register_model_inserts_and_audits(harness):
     conn, make_client = harness
-    conn.fetchrow_queue = [_registry_row(champion_flag=False)]
+    conn.fetchrow_queue = [None, _registry_row(champion_flag=False)]
     resp = make_client().post("/api/v1/models", json={
         "model_id": "sepsis", "version": "2.0.0",
         "task": "sepsis_early_warning", "artifact_uri": "s3://m2.onnx",
         "metrics": {"auroc": 0.83},
     })
     assert resp.status_code == 201
-    insert_sql, insert_args = conn.statements[0]
-    assert "INSERT INTO model_registry" in insert_sql
+    insert_sql, insert_args = next(
+        (s, a) for s, a in conn.statements
+        if "INSERT INTO model_registry" in s
+    )
     assert insert_args[1:4] == ("sepsis", "2.0.0", "sepsis_early_warning")
     # audit_append was invoked for model.registered
     audit_calls = [s for s, _ in conn.statements if "audit_append" in s]
@@ -115,8 +117,9 @@ def test_register_model_inserts_and_audits(harness):
 def test_register_champion_promotes_atomically(harness):
     conn, make_client = harness
     conn.fetchrow_queue = [
-        _registry_row(version="2.0.0", champion_flag=False),  # INSERT RETURNING
-        _registry_row(version="2.0.0", champion_flag=True),   # promote RETURNING
+        None,                                                  # task pre-check
+        _registry_row(version="2.0.0", champion_flag=False),    # INSERT RETURNING
+        _registry_row(version="2.0.0", champion_flag=True),     # promote RETURNING
     ]
     resp = make_client().post("/api/v1/models", json={
         "model_id": "sepsis", "version": "2.0.0",
@@ -168,6 +171,34 @@ def test_rollback_no_previous_409(harness):
         "/api/v1/models/sepsis/rollback?task=sepsis_early_warning"
     )
     assert resp.status_code == 409
+
+
+def test_register_rejects_task_change(harness):
+    conn, make_client = harness
+    conn.fetchrow_queue = [
+        {"task": "sepsis_early_warning"},  # existing row under different task
+    ]
+    resp = make_client().post("/api/v1/models", json={
+        "model_id": "sepsis", "version": "1.0.0",
+        "task": "readmission_30d",
+    })
+    assert resp.status_code == 409
+    # no INSERT was attempted
+    assert not any("INSERT INTO model_registry" in s for s, _ in conn.statements)
+
+
+def test_rollback_candidate_requires_prior_promotion(harness):
+    conn, make_client = harness
+    conn.fetchrow_queue = [_registry_row(version="2.0.0"), None]
+    resp = make_client().post(
+        "/api/v1/models/sepsis/rollback?task=sepsis_early_warning"
+    )
+    assert resp.status_code == 409
+    candidate_sql = [
+        s for s, _ in conn.statements if "NOT champion_flag" in s
+    ][0]
+    assert "promoted_at IS NOT NULL" in candidate_sql
+    assert "FOR UPDATE" in candidate_sql
 
 
 def test_rollback_promotes_previous(harness):
