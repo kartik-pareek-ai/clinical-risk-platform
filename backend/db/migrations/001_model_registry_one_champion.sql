@@ -2,9 +2,13 @@
 --
 -- db/init scripts only run on first database creation; existing
 -- deployments must apply this manually before the promote/rollback
--- endpoints rely on the invariant:
+-- endpoints rely on the invariant. Run it as the database OWNER /
+-- bootstrap superuser (POSTGRES_USER) — the runtime `app` role has
+-- DML-only grants and cannot create indexes:
 --
---   psql "$DATABASE_URL" -f backend/db/migrations/001_model_registry_one_champion.sql
+--   psql "$OWNER_DATABASE_URL" -f backend/db/migrations/001_model_registry_one_champion.sql
+--
+-- (the application's DATABASE_URL credentials stay unchanged)
 --
 -- The script is idempotent (IF NOT EXISTS) and refuses to create the
 -- index while duplicate champions exist in any (tenant, model, task)
