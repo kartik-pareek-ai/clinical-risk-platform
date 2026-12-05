@@ -42,20 +42,30 @@ async def _score_batch(settings, adapter, batch: list[tuple[str, dict[str, Any]]
     ]
 
 
-async def _persist_scores(conn, tenant_id: str, scored) -> None:
+async def _persist_scores(conn, tenant_id: str, scored) -> int:
+    """Insert score rows, deduping on (patient, ingest_event) so a
+    reclaimed/replayed event can't double-write. Returns rows inserted."""
+    inserted = 0
     for token, res, ev in scored:
         features = ev.get("features", {})
-        await conn.execute(
+        row = await conn.fetchrow(
             """
             INSERT INTO risk_scores
                 (tenant_id, patient_token, model_id, model_version, champion_flag,
                  score, risk_band, reason_codes, feature_hash, ingest_event_id)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            ON CONFLICT (tenant_id, patient_token, ingest_event_id)
+                WHERE ingest_event_id IS NOT NULL
+            DO NOTHING
+            RETURNING id
             """,
             tenant_id, token, res.model_id, res.model_version, res.champion_flag,
             res.score, res.risk_band, json.dumps(res.reason_codes),
             feature_hash(features), ev.get("event_id"),
         )
+        if row is not None:
+            inserted += 1
+    return inserted
 
 
 async def _dlq(tenant_id: str, stream_id: str, payload: str, error: str) -> None:
@@ -75,10 +85,11 @@ async def _purge_poison_pending(r, stream: str, tenant_id: str) -> None:
     except Exception:
         return
     for entry in pending or []:
-        # redis-py returns (id, consumer, idle_ms, deliveries) tuples.
+        # redis-py 5.x returns one dict per pending entry.
         try:
-            mid, _consumer, _idle, deliveries = entry
-        except (TypeError, ValueError):
+            mid = entry["message_id"]
+            deliveries = entry["times_delivered"]
+        except (KeyError, TypeError):
             continue
         if deliveries >= PENDING_MAX_DELIVERIES:
             log.warning("poison pending message %s on %s", mid, stream)
@@ -138,16 +149,17 @@ async def _process_entries(
     try:
         scored = await _score_batch(settings, adapter, batch)
         async with tenant_conn(tenant_id) as conn:
-            await _persist_scores(conn, tenant_id, scored)
-            await audit_mod.append_audit(
-                conn,
-                audit_mod.AuditEvent(
-                    tenant_id=tenant_id, actor="scoring-worker",
-                    action="risk.score", object_ref=stream,
-                    payload={"batch_size": len(scored),
-                             "adapter": settings.scoring_adapter},
-                ),
-            )
+            inserted = await _persist_scores(conn, tenant_id, scored)
+            if inserted:
+                await audit_mod.append_audit(
+                    conn,
+                    audit_mod.AuditEvent(
+                        tenant_id=tenant_id, actor="scoring-worker",
+                        action="risk.score", object_ref=stream,
+                        payload={"batch_size": inserted,
+                                 "adapter": settings.scoring_adapter},
+                    ),
+                )
         await r.xack(stream, GROUP, *ids)
     except Exception as exc:  # breaker → DLQ
         log.exception("scoring batch failed")

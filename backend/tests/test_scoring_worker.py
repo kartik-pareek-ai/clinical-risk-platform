@@ -60,9 +60,13 @@ async def test_reclaim_empty_on_error():
 @pytest.mark.asyncio
 async def test_purge_dlqs_high_delivery_entries(patched_dlq):
     patched_dlq._pending = [
-        ("1-1", "worker-1", 90_000, sw.PENDING_MAX_DELIVERIES),   # poison
-        ("2-1", "worker-1", 90_000, 2),                            # retryable
-        ("3-1", "worker-1", 5_000, 9),                             # young idle, high deliveries
+        {"message_id": "1-1", "consumer": "worker-1",
+         "time_since_delivered": 90_000,
+         "times_delivered": sw.PENDING_MAX_DELIVERIES},   # poison
+        {"message_id": "2-1", "consumer": "worker-1",
+         "time_since_delivered": 90_000, "times_delivered": 2},  # retryable
+        {"message_id": "3-1", "consumer": "worker-1",
+         "time_since_delivered": 5_000, "times_delivered": 9},   # young idle, high deliveries
     ]
     await sw._purge_poison_pending(patched_dlq, "score:t1", "t1")
     # deliveries >= MAX → dlq+ack; entry 3 has deliveries 9 → also purged

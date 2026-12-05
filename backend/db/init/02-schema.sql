@@ -79,6 +79,10 @@ CREATE INDEX IF NOT EXISTS risk_scores_patient_idx
     ON risk_scores (tenant_id, patient_token, scored_at DESC);
 CREATE INDEX IF NOT EXISTS risk_scores_highrisk_idx
     ON risk_scores (tenant_id, risk_band, scored_at DESC) WHERE risk_band IN ('high','critical');
+-- Replay dedupe: a reclaimed stream event must not double-write a score.
+CREATE UNIQUE INDEX IF NOT EXISTS risk_scores_event_dedupe
+    ON risk_scores (tenant_id, patient_token, ingest_event_id)
+    WHERE ingest_event_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS model_registry (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
