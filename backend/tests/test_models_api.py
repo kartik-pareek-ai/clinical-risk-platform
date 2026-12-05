@@ -173,6 +173,20 @@ def test_rollback_no_previous_409(harness):
     assert resp.status_code == 409
 
 
+def test_register_lost_race_returns_409(harness):
+    """Concurrent registration under a different task: the upsert's
+    WHERE clause refuses the update and RETURNING yields no row."""
+    conn, make_client = harness
+    conn.fetchrow_queue = [None, None]  # pre-check miss, upsert no-op
+    resp = make_client().post("/api/v1/models", json={
+        "model_id": "sepsis", "version": "1.0.0",
+        "task": "readmission_30d",
+    })
+    assert resp.status_code == 409
+    # no audit event was appended for the rejected registration
+    assert not any("audit_append" in s for s, _ in conn.statements)
+
+
 def test_register_rejects_task_change(harness):
     conn, make_client = harness
     conn.fetchrow_queue = [

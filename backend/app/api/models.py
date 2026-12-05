@@ -175,12 +175,21 @@ async def register_model(
             SET artifact_uri = EXCLUDED.artifact_uri,
                 metrics = EXCLUDED.metrics,
                 challenger_flag = EXCLUDED.challenger_flag
+            WHERE model_registry.task = EXCLUDED.task
             RETURNING {_COLS}
             """,
             principal.tenant_id, body.model_id, body.version, body.task,
             False, body.challenger, body.artifact_uri,
             json.dumps(body.metrics),
         )
+        if row is None:
+            # Lost a registration race: the row was inserted concurrently
+            # under a different task. The WHERE clause refused the update.
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"{body.model_id}@{body.version} is already registered "
+                "under a different task",
+            )
         await _audit(
             conn, principal.tenant_id, principal.sub, "model.registered",
             f"model:{body.model_id}:{body.version}",
