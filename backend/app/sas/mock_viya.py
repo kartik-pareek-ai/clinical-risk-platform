@@ -1,21 +1,26 @@
-"""SAS Viya mock server — faithful CAS-REST + Model Repository simulator.
+"""SAS Viya mock server — CAS REST v4 + Model Repository simulator.
 
 Runs standalone (`python -m app.sas.mock_viya`, default :8080) or mounted
 as an ASGI app in tests. Replicates the endpoints the ViyaRestAdapter
 calls so the full Tier-B code path is exercisable with zero SAS licenses.
 
-Endpoints mirrored:
-  GET  /cas-shared-default-http/caspg3/servers
-  POST /cas-shared-default-http/caspg3/actionsets/table/actions/tableUpsertCas
-  POST /cas-shared-default-http/caspg3/actionsets/astin/actions/runAstinScore
-  GET  /cas-shared-default-http/caspg3/tables/CASUSER/{table}
+Endpoints mirrored (CAS REST v4 under the verified ingress prefix):
+  GET  /cas-shared-default-http/cas/nodeNames
+  POST /cas-shared-default-http/cas/sessions
+  PUT  /cas-shared-default-http/cas/sessions/{id}/actions/table.upload
+  POST /cas-shared-default-http/cas/sessions/{id}/actions/{set}.{act}
+       (table.delete, table.fetch, astore.score)
+  DELETE /cas-shared-default-http/cas/sessions/{id}?command=endSession
   GET  /modelRepository/models
   GET  /modelRepository/models/{id}
 """
 
 from __future__ import annotations
 
-import time
+import csv
+import io
+import json
+import uuid
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -26,8 +31,9 @@ from app.sas.base import risk_band
 
 app = FastAPI(title="SAS Viya Mock", version="0.1.0")
 
-# In-memory CAS tables: name -> list of row dicts.
+# In-memory CAS tables: "caslib.name" -> list of row dicts.
 _CAS_TABLES: dict[str, list[dict[str, Any]]] = {}
+_SESSIONS: set[str] = set()
 _MODELS: dict[str, dict[str, Any]] = {
     "sepsis-champion": {
         "id": "sepsis-champion",
@@ -47,14 +53,11 @@ _MODELS: dict[str, dict[str, Any]] = {
     },
 }
 
-CAS_PREFIX = "/cas-shared-default-http/caspg3"
+CAS_PREFIX = "/cas-shared-default-http/cas"
 
 
-def _table_name(body: dict[str, Any], *keys: str) -> str:
-    node: Any = body
-    for k in keys:
-        node = (node or {}).get(k) or {}
-    return node.get("name", f"TBL_{int(time.time())}")
+def _qualified(caslib: str, name: str) -> str:
+    return name if "." in name else f"{caslib}.{name}"
 
 
 @app.get("/health")
@@ -62,71 +65,107 @@ async def health() -> dict[str, str]:
     return {"status": "ok", "server": "viya-mock"}
 
 
-@app.get(f"{CAS_PREFIX}/servers")
-async def cas_servers() -> dict[str, Any]:
-    return {"servers": [{"id": "cas-01", "name": "mock-cas", "state": "up"}]}
+@app.get(f"{CAS_PREFIX}/nodeNames")
+async def cas_node_names() -> list[str]:
+    return ["mock-cas-controller"]
 
 
-@app.post(f"{CAS_PREFIX}/actionsets/table/actions/tableUpsertCas")
-async def table_upsert(request: Request) -> dict[str, Any]:
-    body = await request.json()
-    name = _table_name(body, "table")
-    rows = body.get("rows") or []
-    _CAS_TABLES[name] = list(rows)
-    return {"nrows": len(rows), "name": name}
+@app.post(f"{CAS_PREFIX}/sessions")
+async def create_session() -> dict[str, Any]:
+    sid = str(uuid.uuid4())
+    _SESSIONS.add(sid)
+    # CAS v4 result envelope: {"value": {"session": "<uuid>"}}
+    return {"value": {"session": sid}}
 
 
-@app.post(f"{CAS_PREFIX}/actionsets/astin/actions/runAstinScore")
-async def run_astin_score(request: Request) -> dict[str, Any]:
-    body = await request.json()
-    in_table = _table_name(body, "table")
-    out_table = _table_name(body, "outTable")
-    rows = _CAS_TABLES.get(in_table, [])
+@app.delete(f"{CAS_PREFIX}/sessions/{{session_id}}")
+async def destroy_session(session_id: str) -> dict[str, Any]:
+    _SESSIONS.discard(session_id)
+    return {}
 
-    # The adapter may also pass feature rows inline (mock contract).
-    inline = body.get("features") or body.get("rows")
-    scored_rows: list[dict[str, Any]] = []
-    if inline:
-        rows_iter = [{"features": f} if not isinstance(f, dict) or "features" not in f else f for f in inline]
+
+@app.put(f"{CAS_PREFIX}/sessions/{{session_id}}/actions/table.upload")
+async def table_upload(session_id: str, request: Request) -> dict[str, Any]:
+    if session_id not in _SESSIONS:
+        return JSONResponse({"status": 1, "log": "unknown session"}, status_code=404)
+    params = json.loads(request.headers.get("JSON-Parameters", "{}"))
+    caslib = params.get("caslib", "CASUSER")
+    # Documented shape: casOut is an object {name, caslib, replace};
+    # fileType lives under importOptions. Tolerate flat strings too.
+    cas_out = params.get("casOut")
+    if isinstance(cas_out, dict):
+        name = str(cas_out.get("name", ""))
+        caslib = cas_out.get("caslib", caslib)
     else:
-        rows_iter = rows
-    for row in rows_iter:
-        feats = row.get("features")
-        if feats is None and isinstance(row, dict):
-            # Columnar upload: feature values arrive as top-level CAS
-            # columns (possibly SAS-style uppercase names) alongside
-            # ROW_ID/patient_token passthrough fields.
+        name = str(cas_out or "")
+    if "." in name:
+        name = name.split(".", 1)[1]
+    body = (await request.body()).decode("utf-8")
+    rows = list(csv.DictReader(io.StringIO(body)))
+    # CSV cells arrive as strings — coerce numerics back.
+    for row in rows:
+        for k, v in list(row.items()):
+            try:
+                row[k] = float(v) if "." in v else int(v)
+            except (TypeError, ValueError):
+                pass
+    _CAS_TABLES[_qualified(caslib, name)] = rows
+    return {"status": 0, "results": {"value": {"name": name, "nrows": len(rows)}}}
+
+
+@app.post(f"{CAS_PREFIX}/sessions/{{session_id}}/actions/{{action_name}}")
+async def run_action(session_id: str, action_name: str, request: Request) -> dict[str, Any]:
+    if session_id not in _SESSIONS:
+        return JSONResponse({"status": 1, "log": "unknown session"}, status_code=404)
+    args = await request.json()
+
+    if action_name == "table.delete":
+        tbl = args.get("table", "")
+        _CAS_TABLES.pop(_qualified(args.get("caslib", "CASUSER"), str(tbl)), None)
+        return {"status": 0}
+
+    if action_name == "table.fetch":
+        caslib = args.get("caslib", "CASUSER")
+        tbl = str(args.get("table", ""))
+        # Documented table.fetch row limits: `to` = last-row ordinal
+        # (default 20), `maxRows` = cap (default 1000).
+        to = int(args.get("to", 20) or 20)
+        max_rows = int(args.get("maxRows", 1000) or 1000)
+        rows = _CAS_TABLES.get(_qualified(caslib, tbl), [])[: min(to, max_rows)]
+        # table.fetch returns the table inside results.value
+        return {"status": 0, "results": {"value": {"data": rows}}}
+
+    if action_name == "astore.score":
+        caslib = args.get("caslib", "CASUSER")
+        # Qualified "caslib.name" values pass through _qualified
+        # unchanged — never strip the prefix or the wrong caslib is read.
+        in_name = str(args.get("table", ""))
+        out_name = str(args.get("casOut", ""))
+        rows = _CAS_TABLES.get(_qualified(caslib, in_name), [])
+        scored_rows: list[dict[str, Any]] = []
+        for row in rows:
             feats = {
                 str(k).lower(): v
                 for k, v in row.items()
                 if isinstance(v, (int, float)) and not isinstance(v, bool)
             }
-        score, reasons = _score_one({"features": feats or {}})
-        scored_rows.append({
-            "SCORE": score,
-            # Mirror the SAS export contract so Tier-B callers can read
-            # P_SEPSIS_ONSET1 directly off the scoring table.
-            "P_SEPSIS_ONSET1": score,
-            "P_SEPSIS_ONSET0": round(1.0 - score, 6),
-            "RISK_BAND": risk_band(score),
-            "REASON_CODES": reasons,
-            "PATIENT_TOKEN": row.get("patient_token", row.get("PATIENT_TOKEN", "pt-unknown")),
-            "ROW_ID": row.get("ROW_ID"),
-        })
-    _CAS_TABLES[out_table] = scored_rows
-    return {"status": "completed", "outTable": out_table, "rows": len(scored_rows)}
+            score, reasons = _score_one({"features": feats})
+            scored_rows.append({
+                "SCORE": score,
+                # Mirror the SAS export contract so Tier-B callers can
+                # read P_SEPSIS_ONSET1 directly off the scoring table.
+                "P_SEPSIS_ONSET1": score,
+                "P_SEPSIS_ONSET0": round(1.0 - score, 6),
+                "RISK_BAND": risk_band(score),
+                "REASON_CODES": reasons,
+                "PATIENT_TOKEN": row.get("patient_token", "pt-unknown"),
+                "ROW_ID": row.get("ROW_ID"),
+            })
+        _CAS_TABLES[_qualified(caslib, out_name)] = scored_rows
+        return {"status": 0, "results": {"value": {"rows": len(scored_rows)}}}
 
-
-@app.get(f"{CAS_PREFIX}/tables/CASUSER/{{table_name}}")
-async def get_table(table_name: str) -> dict[str, Any]:
-    rows = _CAS_TABLES.get(table_name, [])
-    return {"data": rows, "rowCount": len(rows), "name": table_name}
-
-
-@app.delete(f"{CAS_PREFIX}/tables/CASUSER/{{table_name}}")
-async def drop_table(table_name: str) -> dict[str, Any]:
-    _CAS_TABLES.pop(table_name, None)
-    return {"status": "dropped", "name": table_name}
+    return JSONResponse({"status": 1, "log": f"unknown action {action_name}"},
+                        status_code=404)
 
 
 @app.get("/modelRepository/models")
