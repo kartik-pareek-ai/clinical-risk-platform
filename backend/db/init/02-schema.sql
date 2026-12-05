@@ -95,6 +95,12 @@ CREATE TABLE IF NOT EXISTS model_registry (
     UNIQUE (tenant_id, model_id, version)
 );
 
+-- At most one champion per (tenant, model_id, task). Enforced at the
+-- database layer so concurrent promote requests cannot commit two
+-- champions — the loser gets a unique violation.
+CREATE UNIQUE INDEX IF NOT EXISTS model_registry_one_champion
+    ON model_registry (tenant_id, model_id, task) WHERE champion_flag;
+
 CREATE TABLE IF NOT EXISTS dlq_events (
     id          bigserial PRIMARY KEY,
     tenant_id   uuid NOT NULL,

@@ -8,6 +8,7 @@ from app.api import drift as drift_routes
 from app.api import fhir_score as fhir_score_routes
 from app.api import health as health_routes
 from app.api import ingest as ingest_routes
+from app.api import models as models_routes
 from app.api import risk as risk_routes
 from app.api import score as score_routes
 from app.config import get_settings
@@ -50,3 +51,4 @@ app.include_router(audit_routes.router, prefix="/api/v1", tags=["audit"])
 app.include_router(score_routes.router, prefix="/api/v1", tags=["scoring"])
 app.include_router(fhir_score_routes.router, prefix="/api/v1", tags=["scoring"])
 app.include_router(drift_routes.router, prefix="/api/v1", tags=["drift"])
+app.include_router(models_routes.router, prefix="/api/v1", tags=["models"])
