@@ -43,10 +43,21 @@ async def _dead_letter_batch(limit: int):
     )
 
 
+async def _dead_letter_ack(row_ids: list[int]) -> None:
+    """Mark DLQ publication complete — only after every XADD succeeded.
+    Un-acked rows are re-leased by the sweep after claimed_at expires."""
+    from app.db.pool import get_pool
+
+    await get_pool().fetchval(
+        "SELECT outbox_dead_letter_ack($1::bigint[])", row_ids
+    )
+
+
 async def _mark_published(tenant_id: str, row_id: int) -> None:
     async with tenant_conn(tenant_id) as conn:
         await conn.execute(
-            "UPDATE outbox_events SET published_at = now() WHERE id = $1",
+            "UPDATE outbox_events SET published_at = now(), "
+            "claimed_at = NULL WHERE id = $1",
             row_id,
         )
 
@@ -54,7 +65,8 @@ async def _mark_published(tenant_id: str, row_id: int) -> None:
 async def _mark_failed(tenant_id: str, row_id: int, error: str) -> None:
     async with tenant_conn(tenant_id) as conn:
         await conn.execute(
-            "UPDATE outbox_events SET last_error = $2 WHERE id = $1",
+            "UPDATE outbox_events SET last_error = $2, "
+            "claimed_at = NULL WHERE id = $1",
             row_id, error[:1000],
         )
 
@@ -79,13 +91,20 @@ async def run_forever() -> None:
             except Exception:
                 log.exception("outbox dead-letter sweep failed")
                 dead = []
+            acked_ids: list[int] = []
             for row in dead:
                 try:
                     await _dlq_fallback(
                         r, row, row["last_error"] or "max attempts exceeded"
                     )
+                    acked_ids.append(row["id"])
                 except Exception:
                     log.exception("dead-letter publish failed for %s", row["id"])
+            if acked_ids:
+                try:
+                    await _dead_letter_ack(acked_ids)
+                except Exception:
+                    log.exception("dead-letter ack failed")
 
             for row in rows:
                 payload = row["payload"]
