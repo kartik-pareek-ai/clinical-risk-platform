@@ -245,3 +245,52 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 ALTER FUNCTION audit_append(uuid, text, text, text, jsonb) OWNER TO audit_writer;
 GRANT EXECUTE ON FUNCTION audit_append(uuid, text, text, text, jsonb) TO app;
+
+-- One seal per (tenant, head) — enforced so overlapping sealer
+-- replicas cannot double-insert the same anchor.
+CREATE UNIQUE INDEX IF NOT EXISTS audit_seals_tenant_head
+    ON audit_seals (tenant_id, head_id);
+
+-- Periodic chain-head seal: anchors each tenant's audit_log head into
+-- audit_seals so truncation of recent rows is detectable even if the
+-- attacker rewrites chain_hash values. Only seals heads newer than the
+-- last seal, so it is idempotent and safe to run on any interval.
+-- SECURITY DEFINER (bootstrap owner) so the cross-tenant sealer worker
+-- can see all tenants; it returns only a COUNT — never row data, so
+-- callers cannot read other tenants' anchors. Relation names are
+-- schema-qualified so a session temp table cannot shadow them.
+CREATE OR REPLACE FUNCTION audit_seal_all()
+RETURNS bigint AS $$
+DECLARE
+    v_tenant uuid;
+    v_head_id bigint;
+    v_head_hash text;
+    v_last bigint;
+    v_inserted bigint;
+    v_count bigint := 0;
+BEGIN
+    -- Per-tenant loop with advisory locks: overlapping sealer calls
+    -- serialize per tenant, so a slow caller can never insert a seal
+    -- for an older head after a newer head was already sealed.
+    FOR v_tenant, v_head_id, v_head_hash IN
+        SELECT DISTINCT ON (tenant_id) tenant_id, id, chain_hash
+        FROM public.audit_log
+        ORDER BY tenant_id, id DESC
+    LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(v_tenant::text, 0));
+        SELECT max(head_id) INTO v_last
+        FROM public.audit_seals WHERE tenant_id = v_tenant;
+        IF v_last IS NULL OR v_head_id > v_last THEN
+            INSERT INTO public.audit_seals (tenant_id, head_id, head_hash)
+            VALUES (v_tenant, v_head_id, v_head_hash)
+            ON CONFLICT (tenant_id, head_id) DO NOTHING;
+            GET DIAGNOSTICS v_inserted = ROW_COUNT;
+            v_count := v_count + v_inserted;
+        END IF;
+    END LOOP;
+    RETURN v_count;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+REVOKE ALL ON FUNCTION audit_seal_all() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION audit_seal_all() TO app;
