@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api import audit as audit_routes
+from app.api import breakglass as breakglass_routes
 from app.api import drift as drift_routes
 from app.api import fhir_score as fhir_score_routes
 from app.api import health as health_routes
@@ -52,3 +53,4 @@ app.include_router(score_routes.router, prefix="/api/v1", tags=["scoring"])
 app.include_router(fhir_score_routes.router, prefix="/api/v1", tags=["scoring"])
 app.include_router(drift_routes.router, prefix="/api/v1", tags=["drift"])
 app.include_router(models_routes.router, prefix="/api/v1", tags=["models"])
+app.include_router(breakglass_routes.router, prefix="/api/v1", tags=["breakglass"])
