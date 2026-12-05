@@ -245,3 +245,35 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 ALTER FUNCTION audit_append(uuid, text, text, text, jsonb) OWNER TO audit_writer;
 GRANT EXECUTE ON FUNCTION audit_append(uuid, text, text, text, jsonb) TO app;
+
+-- Periodic chain-head seal: anchors each tenant's audit_log head into
+-- audit_seals so truncation of recent rows is detectable even if the
+-- attacker rewrites chain_hash values. Only seals heads newer than the
+-- last seal, so it is idempotent and safe to run on any interval.
+-- SECURITY DEFINER (bootstrap owner) so the cross-tenant sealer worker
+-- can see all tenants; it exposes only seal semantics.
+CREATE OR REPLACE FUNCTION audit_seal_all()
+RETURNS SETOF audit_seals AS $$
+BEGIN
+    RETURN QUERY
+    WITH heads AS (
+        SELECT DISTINCT ON (tenant_id) tenant_id, id, chain_hash
+        FROM audit_log
+        ORDER BY tenant_id, id DESC
+    ), last_seals AS (
+        SELECT DISTINCT ON (tenant_id) tenant_id, head_id
+        FROM audit_seals
+        ORDER BY tenant_id, id DESC
+    ), ins AS (
+        INSERT INTO audit_seals (tenant_id, head_id, head_hash)
+        SELECT h.tenant_id, h.id, h.chain_hash
+        FROM heads h
+        LEFT JOIN last_seals s ON s.tenant_id = h.tenant_id
+        WHERE s.head_id IS NULL OR h.id > s.head_id
+        RETURNING *
+    )
+    SELECT * FROM ins;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+GRANT EXECUTE ON FUNCTION audit_seal_all() TO app;

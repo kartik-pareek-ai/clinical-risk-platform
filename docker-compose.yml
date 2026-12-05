@@ -81,6 +81,20 @@ services:
       redis:
         condition: service_healthy
 
+  sealer:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      AUDIT_SEAL_INTERVAL_HOURS: ${AUDIT_SEAL_INTERVAL_HOURS:-24}
+    command: ["python", "-m", "app.workers.audit_sealer"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   worker:
     build:
       context: .

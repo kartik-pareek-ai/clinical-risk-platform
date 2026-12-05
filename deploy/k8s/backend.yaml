@@ -119,6 +119,45 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: sealer
+  namespace: clinical-risk
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: sealer }
+  template:
+    metadata:
+      labels: { app: sealer }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: sealer
+          image: clinical-risk-platform-api:latest
+          command: ["python", "-m", "app.workers.audit_sealer"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          envFrom:
+            - configMapRef: { name: clinical-risk-config }
+            - secretRef: { name: clinical-risk-secrets }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: worker
   namespace: clinical-risk
 spec:
