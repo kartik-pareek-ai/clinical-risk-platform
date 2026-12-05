@@ -57,6 +57,9 @@ class Settings(BaseSettings):
 
     onnx_sepsis_model_path: str = "/models/sepsis_tier_a.onnx"
     onnx_readmission_model_path: str = ""
+    # Optional operator-pinned SHA-256 of the ONNX artifact. When set,
+    # the artifact is verified at load and a mismatch refuses to load.
+    onnx_model_sha256: str = ""
     tier_a_alert_threshold: float = 0.5
     score_audit_log_path: str = "logs/scoring_audit.jsonl"
 

@@ -58,11 +58,19 @@ class TierAScorer:
         self,
         model_path: str | Path,
         alert_threshold: float = 0.5,
+        expected_sha256: str | None = None,
     ) -> None:
         self.model_path = Path(model_path)
         self.alert_threshold = alert_threshold
         self._session = None
         self._session_lock = threading.Lock()
+        self._expected_sha256 = (expected_sha256 or "").strip().lower()
+        # Version comes from the artifact sidecar. Resolved eagerly so
+        # the incomplete-vitals fallback path — which never loads the
+        # session — reports the same provenance as scored requests.
+        from app.sas.model_artifact import artifact_version
+
+        self._model_version = artifact_version(self.model_path, _MODEL_VERSION)
 
     @property
     def available(self) -> bool:
@@ -80,11 +88,27 @@ class TierAScorer:
                 raise ModelUnavailableError(
                     f"ONNX model not found: {self.model_path}"
                 )
+            from app.sas.model_artifact import (
+                read_verified_artifact,
+                validate_model_inputs,
+            )
+
+            # Read once: pinned digests are verified over these exact
+            # bytes and the same bytes go to the runtime (no TOCTOU
+            # window between check and load).
+            if self._expected_sha256:
+                data = read_verified_artifact(
+                    self.model_path, self._expected_sha256
+                )
+            else:
+                data = self.model_path.read_bytes()
             import onnxruntime as ort
 
-            self._session = ort.InferenceSession(
-                str(self.model_path), providers=["CPUExecutionProvider"]
+            session = ort.InferenceSession(data, providers=["CPUExecutionProvider"])
+            validate_model_inputs(
+                session, expected_width=len(FEATURE_ORDER), task="sepsis-tier-a"
             )
+            self._session = session
             return self._session
 
     # -- internals ------------------------------------------------------
@@ -142,7 +166,7 @@ class TierAScorer:
         result = self._result(P0_FALLBACK, P1_FALLBACK, self.alert_threshold)
         result.update({
             "model_id": _MODEL_ID,
-            "model_version": _MODEL_VERSION,
+            "model_version": self._model_version,
             "explainability": {
                 "baseline_p1": P1_FALLBACK,
                 "features": [],
@@ -172,7 +196,7 @@ class TierAScorer:
 
         result["explainability"] = self._explain(session, coerced, p1)
         result["model_id"] = _MODEL_ID
-        result["model_version"] = _MODEL_VERSION
+        result["model_version"] = self._model_version
         result["latency_ms"] = round((time.perf_counter() - start) * 1000, 3)
         result["fallback"] = False
         return result

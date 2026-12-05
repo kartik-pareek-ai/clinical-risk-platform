@@ -53,6 +53,7 @@ class HotPathScorer:
         self.tier_a = TierAScorer(
             settings.onnx_sepsis_model_path,
             alert_threshold=settings.tier_a_alert_threshold,
+            expected_sha256=settings.onnx_model_sha256 or None,
         )
         self.tier_b = TierBViyaScorer(settings)
         self.alert_threshold = settings.tier_a_alert_threshold
