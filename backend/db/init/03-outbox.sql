@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     payload       jsonb NOT NULL,
     published_at  timestamptz,
     attempts      int NOT NULL DEFAULT 0,
+    dead_lettered_at timestamptz,
     last_error    text,
     created_at    timestamptz NOT NULL DEFAULT now()
 );
@@ -35,6 +36,23 @@ RETURNS SETOF outbox_events AS $$
     WHERE id IN (
         SELECT id FROM outbox_events
         WHERE published_at IS NULL AND attempts < 10
+        ORDER BY id LIMIT p_limit
+        FOR UPDATE SKIP LOCKED
+    )
+    RETURNING *;
+$$ LANGUAGE sql SECURITY DEFINER SET search_path = public;
+
+-- Exhausted-retry sweep: rows at MAX attempts are never claimed again,
+-- so the relay dead-letters them exactly once via this function.
+CREATE OR REPLACE FUNCTION outbox_dead_letter_batch(p_limit int)
+RETURNS SETOF outbox_events AS $$
+    UPDATE outbox_events
+    SET dead_lettered_at = now()
+    WHERE id IN (
+        SELECT id FROM outbox_events
+        WHERE published_at IS NULL
+          AND dead_lettered_at IS NULL
+          AND attempts >= 10
         ORDER BY id LIMIT p_limit
         FOR UPDATE SKIP LOCKED
     )

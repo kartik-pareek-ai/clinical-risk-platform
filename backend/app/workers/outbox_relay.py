@@ -32,6 +32,17 @@ async def _claim_batch(limit: int):
     )
 
 
+async def _dead_letter_batch(limit: int):
+    """Claim rows that exhausted all publish attempts — the regular
+    claim filters attempts < MAX, so without this sweep they would
+    strand unpublished forever."""
+    from app.db.pool import get_pool
+
+    return await get_pool().fetch(
+        "SELECT * FROM outbox_dead_letter_batch($1)", limit
+    )
+
+
 async def _mark_published(tenant_id: str, row_id: int) -> None:
     async with tenant_conn(tenant_id) as conn:
         await conn.execute(
@@ -63,6 +74,19 @@ async def run_forever() -> None:
                 await asyncio.sleep(POLL_INTERVAL_S)
                 continue
 
+            try:
+                dead = await _dead_letter_batch(BATCH_SIZE)
+            except Exception:
+                log.exception("outbox dead-letter sweep failed")
+                dead = []
+            for row in dead:
+                try:
+                    await _dlq_fallback(
+                        r, row, row["last_error"] or "max attempts exceeded"
+                    )
+                except Exception:
+                    log.exception("dead-letter publish failed for %s", row["id"])
+
             for row in rows:
                 payload = row["payload"]
                 if isinstance(payload, str):
@@ -76,8 +100,8 @@ async def run_forever() -> None:
                     await _mark_published(row["tenant_id"], row["id"])
                 except Exception as exc:
                     log.warning("publish failed for outbox %s: %s", row["id"], exc)
-                    if row["attempts"] + 1 >= MAX_ATTEMPTS:
-                        await _dlq_fallback(r, row, str(exc))
+                    # Exhausted rows are dead-lettered by the sweep above —
+                    # calling _dlq_fallback here too would double-DLQ.
                     await _mark_failed(row["tenant_id"], row["id"], str(exc))
             if not rows:
                 await asyncio.sleep(POLL_INTERVAL_S)
