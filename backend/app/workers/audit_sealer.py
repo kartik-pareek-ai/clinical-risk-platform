@@ -19,10 +19,12 @@ from app.db.pool import close_pool, create_pool, get_pool
 log = logging.getLogger("audit_sealer")
 
 
+RETRY_INTERVAL_S = 300  # failed seals retry in 5 min, not a full interval
+
+
 async def seal_once() -> int:
     """Seal all tenants' current audit chain heads. Returns rows written."""
-    rows = await get_pool().fetch("SELECT * FROM audit_seal_all()")
-    return len(rows)
+    return await get_pool().fetchval("SELECT audit_seal_all()")
 
 
 async def run_forever() -> None:
@@ -36,9 +38,13 @@ async def run_forever() -> None:
                 n = await seal_once()
                 if n:
                     log.info("sealed %d audit chain head(s)", n)
+                await asyncio.sleep(interval_s)
             except Exception:
-                log.exception("audit seal failed")
-            await asyncio.sleep(interval_s)
+                # Retry soon — a missing migration or transient DB error
+                # must not leave heads unsealed for a full interval.
+                log.exception("audit seal failed; retrying in %ds",
+                              RETRY_INTERVAL_S)
+                await asyncio.sleep(RETRY_INTERVAL_S)
     finally:
         await close_pool()
 

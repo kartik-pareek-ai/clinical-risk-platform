@@ -119,7 +119,8 @@ async def test_audit_tenant_mismatch_rejected(conn, tenants):
 @pytest.mark.asyncio
 async def test_audit_seal_anchors_chain_head(conn, tenants):
     """audit_seal_all() seals each tenant's latest audit head; reruns
-    only seal newer heads (idempotent)."""
+    only seal newer heads (idempotent). The function returns a count
+    only — seal rows are verified through the tenant's own RLS view."""
     ta, tb = tenants
     await conn.execute("SELECT set_config('app.tenant_id', $1, false)", ta)
     await conn.fetchval(
@@ -130,29 +131,37 @@ async def test_audit_seal_anchors_chain_head(conn, tenants):
         "ORDER BY id DESC LIMIT 1", ta
     )
     # audit_seal_all is SECURITY DEFINER (bootstrap owner) — callable
-    # from the app-scoped connection and sees all tenants.
-    sealed = await conn.fetch("SELECT * FROM audit_seal_all()")
-    ours = [r for r in sealed if str(r["tenant_id"]) == ta]
-    assert len(ours) == 1
-    assert ours[0]["head_id"] == head["id"]
-    assert ours[0]["head_hash"] == head["chain_hash"]
-    # Second run with no new audit rows seals nothing for this tenant.
-    sealed2 = await conn.fetch("SELECT * FROM audit_seal_all()")
-    assert not any(str(r["tenant_id"]) == ta for r in sealed2)
+    # from the app-scoped connection, returns only a count.
+    n = await conn.fetchval("SELECT audit_seal_all()")
+    assert n >= 1
+    seal = await conn.fetchrow(
+        "SELECT head_id, head_hash FROM audit_seals WHERE tenant_id=$1",
+        ta,
+    )
+    assert seal["head_id"] == head["id"]
+    assert seal["head_hash"] == head["chain_hash"]
+    # Second run with no new audit rows seals nothing.
+    await conn.fetchval("SELECT audit_seal_all()")
+    count2 = await conn.fetchval(
+        "SELECT count(*) FROM audit_seals WHERE tenant_id=$1", ta
+    )
+    assert count2 == 1
 
     # A new audit row produces a new seal on the next run.
     await conn.fetchval(
         "SELECT audit_append($1,'tester','test.action','obj-s2','{}'::jsonb)", ta
     )
     head2 = await conn.fetchrow(
-        "SELECT id, chain_hash FROM audit_log WHERE tenant_id=$1 "
+        "SELECT id FROM audit_log WHERE tenant_id=$1 ORDER BY id DESC LIMIT 1",
+        ta,
+    )
+    await conn.fetchval("SELECT audit_seal_all()")
+    latest = await conn.fetchrow(
+        "SELECT head_id FROM audit_seals WHERE tenant_id=$1 "
         "ORDER BY id DESC LIMIT 1", ta
     )
-    sealed3 = await conn.fetch("SELECT * FROM audit_seal_all()")
-    ours3 = [r for r in sealed3 if str(r["tenant_id"]) == ta]
-    assert len(ours3) == 1
-    assert ours3[0]["head_id"] == head2["id"]
-    assert ours3[0]["head_id"] > head["id"]
+    assert latest["head_id"] == head2["id"]
+    assert latest["head_id"] > head["id"]
 
 
 @pytest.mark.asyncio

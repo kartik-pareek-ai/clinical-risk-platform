@@ -56,3 +56,10 @@ spec:
             matchExpressions:
               - { key: app, operator: In, values: [api, relay, worker] }
       ports: [{ port: 5432 }, { port: 6379 }]
+    # The audit sealer reaches Postgres only — it does not use Redis,
+    # so it gets its own 5432-only rule rather than joining the shared
+    # api/relay/worker list.
+    - from:
+        - podSelector:
+            matchLabels: { app: sealer }
+      ports: [{ port: 5432 }]
