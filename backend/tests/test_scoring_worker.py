@@ -69,14 +69,20 @@ async def test_purge_dlqs_high_delivery_entries(patched_dlq):
          "time_since_delivered": 700_000, "times_delivered": 9},   # stale + high deliveries
         {"message_id": "4-1", "consumer": "worker-1",
          "time_since_delivered": 5_000, "times_delivered": 9},     # actively scored — keep
+        {"message_id": "5-1", "consumer": "worker-1",
+         "time_since_delivered": 50_000, "times_delivered": 5},     # < purge idle — keep
+        {"message_id": "6-1", "consumer": "worker-1",
+         "time_since_delivered": 70_000, "times_delivered": 5},     # stale poison — purge
     ]
     await sw._purge_poison_pending(patched_dlq, "score:t1", "t1")
     # deliveries >= MAX and idle >= PURGE_MIN_IDLE_MS → dlq+ack
     assert patched_dlq.dlq_writes, "expected DLQ writes"
     assert patched_dlq.acked, "expected acks"
     purged = [mid for ids in patched_dlq.acked for mid in ids]
-    assert "1-1" in purged and "3-1" in purged
-    assert "2-1" not in purged and "4-1" not in purged  # 4-1 idle too short
+    assert "1-1" in purged and "3-1" in purged and "6-1" in purged
+    assert "2-1" not in purged   # deliveries below max
+    assert "4-1" not in purged   # idle below purge minimum (in-flight)
+    assert "5-1" not in purged   # idle 50s < 60s purge window
 
 
 @pytest.mark.asyncio

@@ -57,9 +57,9 @@ RLS schema, and the outbox tables.
 upgrading, apply pending migrations in order as the schema owner, e.g.:
 
 ```bash
-kubectl -n clinical-risk exec deploy/postgres -- \
+kubectl -n clinical-risk exec -i deploy/postgres -- \
   psql -U postgres -d clinical_risk \
-  -f /docker-entrypoint-initdb.d/../migrations/003_risk_scores_event_dedupe.sql
+  < backend/db/migrations/003_risk_scores_event_dedupe.sql
 ```
 
 (or run `psql "$OWNER_DATABASE_URL" -f backend/db/migrations/<file>.sql`

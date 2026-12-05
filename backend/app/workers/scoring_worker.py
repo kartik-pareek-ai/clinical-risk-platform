@@ -28,13 +28,17 @@ GROUP = "scoring-workers"
 CONSUMER = "worker-1"
 # Pending entries idle longer than this are reclaimed via XAUTOCLAIM —
 # covers the crash window where xreadgroup ">" never redelivers.
-PENDING_IDLE_MS = 30_000
-# Entries delivered this many times without success are poison — DLQ
-# and ack instead of reclaiming forever.
+# MUST stay above PURGE_MIN_IDLE_MS: the purge runs before reclaim each
+# loop, so a stale poison entry hits the DLQ before it can be
+# re-claimed and have its idle timer reset forever.
+PENDING_IDLE_MS = 90_000
+# Entries delivered this many times without success are poison.
 PENDING_MAX_DELIVERIES = 5
 # A poison entry is only purged after also sitting idle this long —
-# proves no replica is actively scoring it (deliveries alone don't).
-PURGE_MIN_IDLE_MS = 600_000
+# proves no replica claimed it for an active scoring attempt
+# (deliveries alone can't distinguish in-flight from failed loops,
+# and XPENDING only reports time since last delivery).
+PURGE_MIN_IDLE_MS = 60_000
 
 
 async def _score_batch(settings, adapter, batch: list[tuple[str, dict[str, Any]]]):
