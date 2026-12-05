@@ -70,7 +70,8 @@ async def audit_trail(
             SELECT id, actor, action, object_ref, payload_hash,
                    prev_hash, chain_hash, recorded_at
             FROM audit_log
-            WHERE tenant_id = $1 AND object_ref = $2
+            WHERE tenant_id = $1
+              AND (object_ref = $2 OR starts_with(object_ref, $2 || ':'))
             ORDER BY id ASC LIMIT $3
             """,
             principal.tenant_id, object_ref, limit,
