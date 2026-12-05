@@ -13,6 +13,7 @@ docs/PRODUCTION_GAP_ANALYSIS.md.
 from __future__ import annotations
 
 import hashlib
+import math
 import time
 from collections import OrderedDict
 from typing import Any
@@ -66,8 +67,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     def _key(self, request: Request) -> str:
         auth = request.headers.get("authorization", "")
         if auth:
-            # Hash the raw credential — never store or log the token.
-            return "tok:" + hashlib.sha256(auth.encode()).hexdigest()[:32]
+            # Hash only the bearer credential — the scheme spelling is
+            # case-insensitive ("Bearer"/"bearer" are the same credential
+            # to HTTPBearer), so hashing the raw header would let a caller
+            # mint fresh buckets by varying scheme case.
+            scheme, _, token = auth.partition(" ")
+            credential = token if scheme.lower() == "bearer" and token else auth
+            return "tok:" + hashlib.sha256(credential.encode()).hexdigest()[:32]
         client = request.client.host if request.client else "unknown"
         return f"ip:{client}"
 
@@ -97,6 +103,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     "detail": "Rate limit exceeded",
                     "retry_after_seconds": round(retry_after, 1),
                 },
-                headers={"Retry-After": str(max(1, int(retry_after)))},
+                headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
             )
         return await call_next(request)

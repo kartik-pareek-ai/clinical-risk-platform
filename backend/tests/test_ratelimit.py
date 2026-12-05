@@ -61,6 +61,19 @@ def test_keys_are_independent_per_token():
     assert c.get("/api/v1/ping", headers=h2).status_code == 200
 
 
+def test_bearer_scheme_case_shares_bucket():
+    """'Bearer T' and 'bearer T' are the same credential — they must not
+    mint separate rate-limit buckets."""
+    c = TestClient(_app(1))
+    assert c.get("/api/v1/ping",
+                 headers={"Authorization": "Bearer tok-x"}).status_code == 200
+    assert c.get("/api/v1/ping",
+                 headers={"Authorization": "bearer tok-x"}).status_code == 429
+    # A genuinely different token still gets its own bucket.
+    assert c.get("/api/v1/ping",
+                 headers={"Authorization": "Bearer tok-y"}).status_code == 200
+
+
 def test_ip_fallback_when_no_auth():
     c = TestClient(_app(1))
     assert c.get("/api/v1/ping").status_code == 200
