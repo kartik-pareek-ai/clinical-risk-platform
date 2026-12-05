@@ -83,6 +83,9 @@ class Settings(BaseSettings):
 
     audit_seal_interval_hours: int = 24
     data_retention_days: int = 2190
+    # Per-process token-bucket limit for /api/* (per bearer-token hash or
+    # client IP). Set 0 to disable — only for trusted internal use.
+    rate_limit_requests_per_minute: int = 120
 
     @property
     def is_production(self) -> bool:

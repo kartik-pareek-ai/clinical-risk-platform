@@ -14,6 +14,7 @@ from app.api import risk as risk_routes
 from app.api import score as score_routes
 from app.config import get_settings
 from app.security.logscrub import install as install_log_scrubber
+from app.security.ratelimit import RateLimitMiddleware
 from app.db.pool import close_pool, create_pool
 from app.db.redis_client import close_redis, create_redis
 
@@ -44,6 +45,14 @@ app = FastAPI(
     description="Multi-tenant clinical analytics API (HIPAA/GDPR/21 CFR Part 11 posture).",
     lifespan=lifespan,
 )
+
+_settings = get_settings()
+if _settings.rate_limit_requests_per_minute > 0:
+    app.add_middleware(
+        RateLimitMiddleware,
+        requests_per_window=_settings.rate_limit_requests_per_minute,
+        window_seconds=60.0,
+    )
 
 app.include_router(health_routes.router)
 app.include_router(ingest_routes.router, prefix="/api/v1", tags=["ingest"])
