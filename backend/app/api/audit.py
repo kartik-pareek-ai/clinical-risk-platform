@@ -62,18 +62,40 @@ async def audit_scores(
 async def audit_trail(
     object_ref: str,
     limit: int = Query(default=100, ge=1, le=1000),
+    cursor_id: int | None = Query(
+        default=None, ge=1,
+        description="Keyset cursor: with order=asc returns events with "
+        "id > cursor_id; with order=desc, id < cursor_id",
+    ),
+    order: str = Query(default="asc", pattern="^(asc|desc)$"),
     principal: Principal = Depends(require_role("auditor", "admin")),
 ) -> dict[str, Any]:
+    """Audit trail for an object_ref, with keyset pagination by id.
+
+    `object_ref` also matches colon-qualified children (e.g. a grant-
+    scoped `patient:{token}:grant:{id}` ref is returned by a
+    `patient:{token}` query). Page with the returned `next_cursor` until
+    `events` is empty — the limit cap alone cannot reach events beyond
+    it."""
+    cmp = ">" if order == "asc" else "<"
     async with tenant_conn(principal.tenant_id) as conn:
         rows = await conn.fetch(
-            """
+            f"""
             SELECT id, actor, action, object_ref, payload_hash,
                    prev_hash, chain_hash, recorded_at
             FROM audit_log
             WHERE tenant_id = $1
               AND (object_ref = $2 OR starts_with(object_ref, $2 || ':'))
-            ORDER BY id ASC LIMIT $3
+              AND ($3::bigint IS NULL OR id {cmp} $3)
+            ORDER BY id {"ASC" if order == "asc" else "DESC"} LIMIT $4
             """,
-            principal.tenant_id, object_ref, limit,
+            principal.tenant_id, object_ref, cursor_id, limit,
         )
-    return {"events": [dict(r) for r in rows], "count": len(rows)}
+    events = [dict(r) for r in rows]
+    next_cursor = events[-1]["id"] if events else None
+    return {
+        "events": events,
+        "count": len(events),
+        "next_cursor": next_cursor,
+        "order": order,
+    }
