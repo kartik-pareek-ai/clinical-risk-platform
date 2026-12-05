@@ -25,6 +25,13 @@ log = logging.getLogger("scoring_worker")
 
 MAX_ATTEMPTS = 3
 GROUP = "scoring-workers"
+CONSUMER = "worker-1"
+# Pending entries idle longer than this are reclaimed via XAUTOCLAIM —
+# covers the crash window where xreadgroup ">" never redelivers.
+PENDING_IDLE_MS = 30_000
+# Entries delivered this many times without success are poison — DLQ
+# and ack instead of reclaiming forever.
+PENDING_MAX_DELIVERIES = 5
 
 
 async def _score_batch(settings, adapter, batch: list[tuple[str, dict[str, Any]]]):
@@ -58,6 +65,97 @@ async def _dlq(tenant_id: str, stream_id: str, payload: str, error: str) -> None
     })
 
 
+async def _purge_poison_pending(r, stream: str, tenant_id: str) -> None:
+    """DLQ + ack pending entries delivered >= PENDING_MAX_DELIVERIES
+    times — they crash or poison every scoring attempt."""
+    try:
+        pending = await r.xpending_range(
+            stream, GROUP, min="-", max="+", count=100
+        )
+    except Exception:
+        return
+    for entry in pending or []:
+        # redis-py returns (id, consumer, idle_ms, deliveries) tuples.
+        try:
+            mid, _consumer, _idle, deliveries = entry
+        except (TypeError, ValueError):
+            continue
+        if deliveries >= PENDING_MAX_DELIVERIES:
+            log.warning("poison pending message %s on %s", mid, stream)
+            await _dlq(tenant_id, mid, "", "max pending deliveries exceeded")
+            await r.xack(stream, GROUP, mid)
+
+
+async def _reclaim_pending(r, stream: str) -> list[tuple[str, dict[str, Any]]]:
+    """XAUTOCLAIM pending entries idle > PENDING_IDLE_MS for this
+    consumer. Returns (id, fields) pairs in the same shape xreadgroup
+    yields, so callers can share the processing path."""
+    try:
+        result = await r.xautoclaim(
+            stream, GROUP, CONSUMER,
+            min_idle_time=PENDING_IDLE_MS,
+            start_id="0-0",
+            count=100,
+        )
+    except Exception:
+        log.exception("xautoclaim failed on %s", stream)
+        return []
+    # redis-py: (next_start_id, [(id, fields), ...], deleted_ids?)
+    msgs = result[1] if isinstance(result, (list, tuple)) else []
+    return [(mid, fields) for mid, fields in (msgs or [])]
+
+
+async def _process_entries(
+    r, stream: str, tenant_id: str, entries: list[tuple[str, dict[str, Any]]],
+    adapter, settings, work_secret: str,
+) -> None:
+    """Parse, score, persist and ack a batch of stream entries — shared
+    by the new-message path and the pending-reclaim path."""
+    batch: list[tuple[str, dict[str, Any]]] = []
+    ids: list[str] = []
+    for mid, fields in entries:
+        ids.append(mid)
+        try:
+            envelope = json.loads(fields.get("event", "{}"))
+            if not envelope_mod.verify_envelope(work_secret, envelope):
+                raise ValueError("invalid work-envelope signature")
+            event = envelope["payload"]
+            event_features = event.get("features") or {}
+            event_id = event.get("event_id", mid)
+            for tok in event.get("patient_tokens", []):
+                feats = event_features.get(tok, {})
+                if feats:
+                    batch.append(
+                        (tok, {"features": feats, "event_id": event_id})
+                    )
+        except (json.JSONDecodeError, KeyError, ValueError) as exc:
+            await _dlq(tenant_id, mid, str(fields), str(exc))
+            await r.xack(stream, GROUP, mid)
+
+    if not batch:
+        return
+
+    try:
+        scored = await _score_batch(settings, adapter, batch)
+        async with tenant_conn(tenant_id) as conn:
+            await _persist_scores(conn, tenant_id, scored)
+            await audit_mod.append_audit(
+                conn,
+                audit_mod.AuditEvent(
+                    tenant_id=tenant_id, actor="scoring-worker",
+                    action="risk.score", object_ref=stream,
+                    payload={"batch_size": len(scored),
+                             "adapter": settings.scoring_adapter},
+                ),
+            )
+        await r.xack(stream, GROUP, *ids)
+    except Exception as exc:  # breaker → DLQ
+        log.exception("scoring batch failed")
+        for mid in ids:
+            await _dlq(tenant_id, mid, "", str(exc))
+            await r.xack(stream, GROUP, mid)
+
+
 async def run_forever() -> None:
     settings = get_settings()
     await create_pool(settings)
@@ -88,58 +186,32 @@ async def run_forever() -> None:
                 except Exception:
                     pass  # group exists
 
+                # Reclaim entries left pending by a crashed/stalled
+                # consumer — ">" never redelivers them on its own.
+                try:
+                    await _purge_poison_pending(r, stream, tenant_id)
+                    reclaimed = await _reclaim_pending(r, stream)
+                    if reclaimed:
+                        await _process_entries(
+                            r, stream, tenant_id, reclaimed,
+                            adapter, settings, work_secret,
+                        )
+                except Exception:
+                    log.exception("pending reclaim failed on %s", stream)
+
                 msgs = await r.xreadgroup(
-                    GROUP, "worker-1", {stream: ">"},
+                    GROUP, CONSUMER, {stream: ">"},
                     count=settings.scoring_batch_size,
                     block=2000,
                 )
                 if not msgs:
                     continue
 
-                batch: list[tuple[str, dict[str, Any]]] = []
-                ids: list[str] = []
-                for _s, entries in msgs:
-                    for mid, fields in entries:
-                        ids.append(mid)
-                        try:
-                            envelope = json.loads(fields.get("event", "{}"))
-                            if not envelope_mod.verify_envelope(work_secret, envelope):
-                                raise ValueError("invalid work-envelope signature")
-                            event = envelope["payload"]
-                            event_features = event.get("features") or {}
-                            event_id = event.get("event_id", mid)
-                            for tok in event.get("patient_tokens", []):
-                                feats = event_features.get(tok, {})
-                                if feats:
-                                    batch.append(
-                                        (tok, {"features": feats, "event_id": event_id})
-                                    )
-                        except (json.JSONDecodeError, KeyError, ValueError) as exc:
-                            await _dlq(tenant_id, mid, str(fields), str(exc))
-                            await r.xack(stream, GROUP, mid)
-
-                if not batch:
-                    continue
-
-                try:
-                    scored = await _score_batch(settings, adapter, batch)
-                    async with tenant_conn(tenant_id) as conn:
-                        await _persist_scores(conn, tenant_id, scored)
-                        await audit_mod.append_audit(
-                            conn,
-                            audit_mod.AuditEvent(
-                                tenant_id=tenant_id, actor="scoring-worker",
-                                action="risk.score", object_ref=stream,
-                                payload={"batch_size": len(scored),
-                                         "adapter": settings.scoring_adapter},
-                            ),
-                        )
-                    await r.xack(stream, GROUP, *ids)
-                except Exception as exc:  # breaker → DLQ
-                    log.exception("scoring batch failed")
-                    for mid in ids:
-                        await _dlq(tenant_id, mid, "", str(exc))
-                        await r.xack(stream, GROUP, mid)
+                entries = [e for _s, es in msgs for e in es]
+                await _process_entries(
+                    r, stream, tenant_id, entries, adapter, settings,
+                    work_secret,
+                )
                 await asyncio.sleep(0)
     finally:
         await close_redis()
