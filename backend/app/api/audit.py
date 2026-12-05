@@ -63,7 +63,7 @@ async def audit_trail(
     object_ref: str,
     limit: int = Query(default=100, ge=1, le=1000),
     cursor_id: int | None = Query(
-        default=None, ge=1,
+        default=None, ge=1, le=2**63 - 1,
         description="Keyset cursor: with order=asc returns events with "
         "id > cursor_id; with order=desc, id < cursor_id",
     ),
