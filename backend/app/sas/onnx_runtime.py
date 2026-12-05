@@ -12,6 +12,11 @@ from typing import Any
 
 from app.config import Settings
 from app.sas.base import ScoreResult, risk_band
+from app.sas.model_artifact import (
+    artifact_version,
+    validate_model_inputs,
+    verify_artifact,
+)
 
 
 class OnnxScoringAdapter:
@@ -26,15 +31,26 @@ class OnnxScoringAdapter:
         path = settings.onnx_sepsis_model_path if task == "sepsis_early_warning" else settings.onnx_readmission_model_path
         self.model_path = path
         self.available = bool(path and os.path.exists(path))
+        # Integrity + provenance are resolved at load; a bad pinned
+        # digest or width-mismatched artifact fails closed there.
+        self._expected_sha256 = settings.onnx_model_sha256.strip().lower()
 
     def _load(self):
         if self._session is not None:
             return self._session
         if not self.available:
             raise RuntimeError(f"ONNX model not found at {self.model_path}")
+        if self._expected_sha256:
+            verify_artifact(self.model_path, self._expected_sha256)
         import onnxruntime as ort  # optional dependency — imported lazily
 
-        self._session = ort.InferenceSession(self.model_path, providers=["CPUExecutionProvider"])
+        session = ort.InferenceSession(self.model_path, providers=["CPUExecutionProvider"])
+        # Contract check: the export must take exactly the feature
+        # vector width we score with. A width mismatch is an artifact
+        # bug — fail at load, not mid-batch.
+        validate_model_inputs(session, expected_width=len(_FEATURE_ORDER), task=self.task)
+        self._session = session
+        self.model_version = artifact_version(self.model_path, self.model_version)
         return self._session
 
     async def score_batch(
