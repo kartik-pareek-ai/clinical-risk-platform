@@ -6,10 +6,18 @@
 --   psql "$OWNER_DATABASE_URL" -f backend/db/migrations/002_audit_seal_function.sql
 --
 -- (the application's DATABASE_URL credentials stay unchanged)
--- Idempotent: DROP IF EXISTS + CREATE + IF NOT EXISTS index are safe
--- to rerun. NOTE: audit_seals is append-only (no UPDATE/DELETE), so if
--- duplicate (tenant_id, head_id) seals somehow already exist the unique
--- index below fails — resolve manually; the preflight reports them.
+--
+-- Fail-closed: ON_ERROR_STOP aborts on the first error and the whole
+-- file runs in one transaction, so a failed preflight or index leaves
+-- the database untouched. Idempotent on success: DROP IF EXISTS +
+-- CREATE + IF NOT EXISTS index are safe to rerun. NOTE: audit_seals is
+-- append-only (no UPDATE/DELETE), so if duplicate (tenant_id, head_id)
+-- seals somehow already exist the unique index below fails — resolve
+-- manually; the preflight reports them.
+
+\set ON_ERROR_STOP on
+
+BEGIN;
 
 -- Preflight: refuse to index while duplicate seals exist.
 DO $$
@@ -42,29 +50,34 @@ DROP FUNCTION IF EXISTS audit_seal_all();
 CREATE FUNCTION audit_seal_all()
 RETURNS bigint AS $$
 DECLARE
-    v_count bigint;
+    v_tenant uuid;
+    v_head_id bigint;
+    v_head_hash text;
+    v_last bigint;
+    v_inserted bigint;
+    v_count bigint := 0;
 BEGIN
-    WITH heads AS (
+    FOR v_tenant, v_head_id, v_head_hash IN
         SELECT DISTINCT ON (tenant_id) tenant_id, id, chain_hash
         FROM public.audit_log
         ORDER BY tenant_id, id DESC
-    ), last_seals AS (
-        SELECT DISTINCT ON (tenant_id) tenant_id, head_id
-        FROM public.audit_seals
-        ORDER BY tenant_id, id DESC
-    ), ins AS (
-        INSERT INTO public.audit_seals (tenant_id, head_id, head_hash)
-        SELECT h.tenant_id, h.id, h.chain_hash
-        FROM heads h
-        LEFT JOIN last_seals s ON s.tenant_id = h.tenant_id
-        WHERE s.head_id IS NULL OR h.id > s.head_id
-        ON CONFLICT (tenant_id, head_id) DO NOTHING
-        RETURNING 1
-    )
-    SELECT count(*) INTO v_count FROM ins;
+    LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(v_tenant::text, 0));
+        SELECT max(head_id) INTO v_last
+        FROM public.audit_seals WHERE tenant_id = v_tenant;
+        IF v_last IS NULL OR v_head_id > v_last THEN
+            INSERT INTO public.audit_seals (tenant_id, head_id, head_hash)
+            VALUES (v_tenant, v_head_id, v_head_hash)
+            ON CONFLICT (tenant_id, head_id) DO NOTHING;
+            GET DIAGNOSTICS v_inserted = ROW_COUNT;
+            v_count := v_count + v_inserted;
+        END IF;
+    END LOOP;
     RETURN v_count;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 REVOKE ALL ON FUNCTION audit_seal_all() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION audit_seal_all() TO app;
+
+COMMIT;
