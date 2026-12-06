@@ -42,17 +42,20 @@ pip install -r requirements-dev.txt
 pytest -q                                     # 40+ unit tests
 ```
 
-## Integration tests (need Postgres)
+## Integration tests (need Postgres and Redis)
 
 ```bash
-docker compose up -d postgres
+docker compose up -d postgres redis
 cd backend
 RUN_INTEGRATION_TESTS=1 \
 TEST_DATABASE_URL=postgresql://app:change-me-dev-only@localhost:5432/clinical_risk \
 pytest tests/integration -q
 ```
 
-(CI runs these automatically on every PR.)
+Set `TEST_REDIS_URL` if you use a different Redis password, host, or port
+from the local Compose defaults.
+
+CI runs these automatically on every PR.
 
 ## Dev OIDC tokens (no external IdP needed)
 

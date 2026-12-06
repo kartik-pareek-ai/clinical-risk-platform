@@ -7,7 +7,8 @@
 -- whose lease is absent or stale (>10 min), so it can never grab a row
 -- whose final publish attempt is in flight on another replica.
 -- dead_lettered_at is set only by outbox_dead_letter_ack AFTER the
--- relay's DLQ XADD succeeds — a failed publish stays retryable.
+-- relay confirms a new or prior DLQ append in Redis. A failed or
+-- interrupted publication stays retryable when the lease expires.
 --
 -- Run as the schema owner:
 --   psql "$OWNER_DATABASE_URL" -f backend/db/migrations/004_outbox_dead_letter.sql

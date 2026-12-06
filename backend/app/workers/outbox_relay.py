@@ -23,6 +23,22 @@ POLL_INTERVAL_S = 1.0
 BATCH_SIZE = 100
 MAX_ATTEMPTS = 10
 
+_DLQ_PUBLISHED_KEY = "outbox:dlq:published"
+# Keep the marker after Postgres acknowledges: a worker with an expired
+# lease can still retry. Redis runs the script without interleaving other
+# commands, but does not roll back writes on errors, so undo a failed append.
+_DLQ_PUBLISH = """
+if redis.call('HSETNX', KEYS[2], ARGV[1], '1') == 0 then
+    return 0
+end
+local result = redis.pcall('XADD', KEYS[1], '*', 'event', ARGV[2], 'error', ARGV[3])
+if type(result) == 'table' and result.err then
+    redis.call('HDEL', KEYS[2], ARGV[1])
+    return result
+end
+return 1
+"""
+
 
 async def _claim_batch(limit: int):
     from app.db.pool import get_pool
@@ -44,7 +60,7 @@ async def _dead_letter_batch(limit: int):
 
 
 async def _dead_letter_ack(row_ids: list[int]) -> None:
-    """Mark DLQ publication complete — only after every XADD succeeded.
+    """Mark DLQ publication complete for rows confirmed in Redis.
     Un-acked rows are re-leased by the sweep after claimed_at expires."""
     from app.db.pool import get_pool
 
@@ -136,7 +152,11 @@ async def _dlq_fallback(r, row, error: str) -> None:
         payload = json.loads(payload)
     stream = payload.get("stream", "ingest:unknown")
     dlq = stream + ":dlq" if ":dlq" not in stream else stream
-    await r.xadd(dlq, {"event": json.dumps(payload), "error": error[:1000]})
+    publication_id = f"{row['tenant_id']}:{row['id']}"
+    await r.eval(
+        _DLQ_PUBLISH, 2, dlq, _DLQ_PUBLISHED_KEY,
+        publication_id, json.dumps(payload), error[:1000],
+    )
 
 
 def main() -> None:

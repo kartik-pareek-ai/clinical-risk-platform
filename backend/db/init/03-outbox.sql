@@ -70,9 +70,8 @@ $$ LANGUAGE sql SECURITY DEFINER SET search_path = public;
 REVOKE ALL ON FUNCTION outbox_dead_letter_batch(int) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION outbox_dead_letter_batch(int) TO app;
 
--- Acknowledge dead-letter publication: only call after the DLQ XADD
--- succeeded. Un-acked rows become sweep-eligible again after the
--- claimed_at lease expires (at-least-once DLQ semantics).
+-- Acknowledge only after Redis confirms a new or prior DLQ append.
+-- Un-acked rows become sweep-eligible again when the lease expires.
 CREATE OR REPLACE FUNCTION outbox_dead_letter_ack(p_ids bigint[])
 RETURNS int AS $$
     WITH updated AS (

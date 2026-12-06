@@ -4,11 +4,16 @@ local docker compose)."""
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 
 import asyncpg
 import pytest
+from redis.asyncio import Redis
+from redis.exceptions import ResponseError
+
+from app.workers.outbox_relay import _DLQ_PUBLISHED_KEY, _dlq_fallback
 
 DSN = os.environ.get(
     "TEST_DATABASE_URL",
@@ -187,3 +192,70 @@ async def test_outbox_claim_and_publish(conn, tenants):
         ours[0]["id"],
     )
     assert remaining == 0
+
+
+@pytest.mark.asyncio
+async def test_outbox_dead_letter_retries_without_duplicate_append(conn, tenants):
+    tenant, _ = tenants
+    stream = f"ingest:{tenant}"
+    dlq = f"{stream}:dlq"
+    payload = {"stream": stream, "envelope": {"synthetic": True}}
+    await conn.execute("SELECT set_config('app.tenant_id', $1, false)", tenant)
+    row_id = await conn.fetchval(
+        "INSERT INTO outbox_events (tenant_id, event_type, payload, attempts) "
+        "VALUES ($1, 'scoring.request', $2::jsonb, 10) RETURNING id",
+        tenant, json.dumps(payload),
+    )
+
+    async def claim():
+        rows = await conn.fetch("SELECT * FROM outbox_dead_letter_batch(10)")
+        return next((row for row in rows if row["id"] == row_id), None)
+
+    async def expire_lease():
+        await conn.execute(
+            "UPDATE outbox_events SET claimed_at = now() - interval '11 minutes' WHERE id = $1",
+            row_id,
+        )
+
+    redis_url = os.getenv("TEST_REDIS_URL", "redis://:dev-redis-secret-change-me@localhost:6379/0")
+    async with Redis.from_url(redis_url, decode_responses=True) as redis:
+        try:
+            row = await claim()
+            assert row is not None
+            assert row["dead_lettered_at"] is None
+            assert row["claimed_at"] is not None
+            assert await claim() is None
+
+            # XADD must fail without leaving a marker for this row.
+            await redis.set(dlq, "wrong type")
+            with pytest.raises(ResponseError, match="WRONGTYPE"):
+                await _dlq_fallback(redis, row, "max attempts exceeded")
+            await redis.delete(dlq)
+
+            await expire_lease()
+            row = await claim()
+            assert row is not None
+            assert row["dead_lettered_at"] is None
+            # Redis executes the write, but the relay stops before acknowledging.
+            await _dlq_fallback(redis, row, "max attempts exceeded")
+
+            await expire_lease()
+            row = await claim()
+            assert row is not None
+            assert row["dead_lettered_at"] is None
+            await _dlq_fallback(redis, row, "max attempts exceeded")
+            entries = await redis.xrange(dlq)
+            assert len(entries) == 1
+            assert json.loads(entries[0][1]["event"]) == payload
+            assert entries[0][1]["error"] == "max attempts exceeded"
+
+            assert await conn.fetchval("SELECT outbox_dead_letter_ack($1)", [row_id]) == 1
+            state = await conn.fetchrow(
+                "SELECT dead_lettered_at, claimed_at FROM outbox_events WHERE id = $1", row_id
+            )
+            assert state["dead_lettered_at"] is not None
+            assert state["claimed_at"] is None
+            assert await claim() is None
+        finally:
+            await redis.delete(dlq)
+            await redis.hdel(_DLQ_PUBLISHED_KEY, f"{tenant}:{row_id}")
