@@ -19,7 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.config import Settings, get_settings
 
 _bearer = HTTPBearer(auto_error=True)
-_jwks_cache: dict[str, Any] = {"keys": None, "fetched_at": 0.0}
+_jwks_cache: tuple[str, float, dict[str, Any]] | None = None
 _JWKS_TTL_S = 300
 
 
@@ -33,14 +33,16 @@ class Principal:
 
 
 def _fetch_jwks(jwks_url: str) -> dict[str, Any]:
+    global _jwks_cache
     now = time.monotonic()
-    if _jwks_cache["keys"] and now - _jwks_cache["fetched_at"] < _JWKS_TTL_S:
-        return _jwks_cache["keys"]
-    resp = httpx.get(jwks_url, timeout=5.0)
+    cached = _jwks_cache
+    if cached and cached[0] == jwks_url and now - cached[1] < _JWKS_TTL_S:
+        return cached[2]
+    resp = httpx.get(jwks_url, timeout=5.0, follow_redirects=False)
     resp.raise_for_status()
-    _jwks_cache["keys"] = resp.json()
-    _jwks_cache["fetched_at"] = now
-    return _jwks_cache["keys"]
+    keys = resp.json()
+    _jwks_cache = (jwks_url, now, keys)
+    return keys
 
 
 def _decode(credentials: HTTPAuthorizationCredentials, settings: Settings) -> dict[str, Any]:

@@ -17,6 +17,7 @@ from app.auth.oidc import Principal, require_role
 from app.config import Settings, get_settings
 from app.db.pool import tenant_conn
 from app.fhir.validator import FhirValidationError, validate_bundle
+from app.sas.feature_contract import SEPSIS_FEATURES
 from app.security import kms as kms_mod
 from app.security import tokenizer
 from app.services import ingest as ingest_svc
@@ -78,7 +79,8 @@ async def ingest_bundle(
             if tok:
                 obs_by_patient.setdefault(tok, []).append(res.raw)
     features_map = {
-        tok: build_feature_vector(obs) for tok, obs in obs_by_patient.items()
+        tok: {key: value for key, value in build_feature_vector(obs).items() if key in SEPSIS_FEATURES}
+        for tok, obs in obs_by_patient.items()
     }
 
     # De-identified, HMAC-signed work envelope — committed to the outbox in

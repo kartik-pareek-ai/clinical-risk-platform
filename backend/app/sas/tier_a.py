@@ -26,8 +26,10 @@ from typing import Any
 
 import numpy as np
 
+from app.sas.feature_contract import P0_FALLBACK, P1_FALLBACK, SEPSIS_FEATURES
+
 # SAS export contract — dmcas_scoreinputs.json, exact order.
-FEATURE_ORDER = ["SPO2", "SYSTOLIC_BP", "TEMPERATURE", "WBC"]
+FEATURE_ORDER = [name.upper() for name in SEPSIS_FEATURES]
 
 # Training-set medians from models/sepsis_features.csv — the reference
 # point each vital is perturbed back to for attribution.
@@ -37,10 +39,6 @@ FEATURE_REFERENCE = {
     "TEMPERATURE": 37.2081,
     "WBC": 10.5683,
 }
-
-# Fallback priors from the SAS export.
-P0_FALLBACK = 0.974
-P1_FALLBACK = 0.026
 
 _MODEL_ID = "sepsis-tier-a-onnx"
 _MODEL_VERSION = "1.0.0-local"

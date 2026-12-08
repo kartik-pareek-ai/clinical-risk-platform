@@ -12,16 +12,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime
 
 from app.config import get_settings
-from app.db.pool import close_pool, create_pool, tenant_conn
-from app.db.redis_client import close_redis, create_redis, get_redis
+from app.db.pool import tenant_conn
+from app.db.redis_client import get_redis
+from app.workers.lifecycle import stop_signals, wait_or_stop, worker_resources
 
 log = logging.getLogger("outbox_relay")
 
 POLL_INTERVAL_S = 1.0
 BATCH_SIZE = 100
-MAX_ATTEMPTS = 10
 
 _DLQ_PUBLISHED_KEY = "outbox:dlq:published"
 # Keep the marker after Postgres acknowledges: a worker with an expired
@@ -69,38 +70,61 @@ async def _dead_letter_ack(row_ids: list[int]) -> None:
     )
 
 
-async def _mark_published(tenant_id: str, row_id: int) -> None:
+async def _mark_published(tenant_id: str, row_id: int, claim: datetime) -> None:
     async with tenant_conn(tenant_id) as conn:
         await conn.execute(
             "UPDATE outbox_events SET published_at = now(), "
-            "claimed_at = NULL WHERE id = $1",
-            row_id,
+            "claimed_at = NULL WHERE id = $1 AND claimed_at = $2 "
+            "AND published_at IS NULL AND dead_lettered_at IS NULL",
+            row_id, claim,
         )
 
 
-async def _mark_failed(tenant_id: str, row_id: int, error: str) -> None:
+async def _mark_failed(tenant_id: str, row_id: int, claim: datetime, error: str) -> None:
     async with tenant_conn(tenant_id) as conn:
         await conn.execute(
-            "UPDATE outbox_events SET last_error = $2, "
-            "claimed_at = NULL WHERE id = $1",
-            row_id, error[:1000],
+            "UPDATE outbox_events SET last_error = $3, "
+            "claimed_at = NULL WHERE id = $1 AND claimed_at = $2 "
+            "AND published_at IS NULL AND dead_lettered_at IS NULL",
+            row_id, claim, error[:1000],
         )
 
 
-async def run_forever() -> None:
+async def run_forever(stop: asyncio.Event | None = None) -> None:
     settings = get_settings()
-    await create_pool(settings)
-    await create_redis(settings)
-    r = get_redis()
+    stop = asyncio.Event() if stop is None else stop
     log.info("outbox relay started")
-    try:
-        while True:
+    async with worker_resources(settings):
+        r = get_redis()
+        while not stop.is_set():
+            # Any rows returned by a claim are drained before shutdown.
+            # Avoid taking a second claim if the first is still active.
             try:
                 rows = await _claim_batch(BATCH_SIZE)
             except Exception:
                 log.exception("outbox claim failed")
-                await asyncio.sleep(POLL_INTERVAL_S)
+                await wait_or_stop(stop, POLL_INTERVAL_S)
                 continue
+
+            for row in rows:
+                try:
+                    payload = row["payload"]
+                    if isinstance(payload, str):
+                        payload = json.loads(payload)
+                    stream = payload.get("stream")
+                    envelope = payload.get("envelope")
+                    if not stream or envelope is None:
+                        raise ValueError("outbox payload missing stream/envelope")
+                    await r.xadd(stream, {"event": json.dumps(envelope)}, maxlen=100000)
+                    await _mark_published(row["tenant_id"], row["id"], row["claimed_at"])
+                except Exception as exc:
+                    log.warning("publish failed for outbox %s: %s", row["id"], exc)
+                    try:
+                        await _mark_failed(row["tenant_id"], row["id"], row["claimed_at"], str(exc))
+                    except Exception:
+                        log.exception("could not record outbox failure for %s", row["id"])
+            if stop.is_set():
+                break
 
             try:
                 dead = await _dead_letter_batch(BATCH_SIZE)
@@ -122,27 +146,8 @@ async def run_forever() -> None:
                 except Exception:
                     log.exception("dead-letter ack failed")
 
-            for row in rows:
-                payload = row["payload"]
-                if isinstance(payload, str):
-                    payload = json.loads(payload)
-                stream = payload.get("stream")
-                envelope = payload.get("envelope")
-                try:
-                    if not stream or envelope is None:
-                        raise ValueError("outbox payload missing stream/envelope")
-                    await r.xadd(stream, {"event": json.dumps(envelope)}, maxlen=100000)
-                    await _mark_published(row["tenant_id"], row["id"])
-                except Exception as exc:
-                    log.warning("publish failed for outbox %s: %s", row["id"], exc)
-                    # Exhausted rows are dead-lettered by the sweep above —
-                    # calling _dlq_fallback here too would double-DLQ.
-                    await _mark_failed(row["tenant_id"], row["id"], str(exc))
-            if not rows:
-                await asyncio.sleep(POLL_INTERVAL_S)
-    finally:
-        await close_redis()
-        await close_pool()
+            if not rows and not dead:
+                await wait_or_stop(stop, POLL_INTERVAL_S)
 
 
 async def _dlq_fallback(r, row, error: str) -> None:
@@ -159,9 +164,15 @@ async def _dlq_fallback(r, row, error: str) -> None:
     )
 
 
+async def _run() -> None:
+    stop = asyncio.Event()
+    with stop_signals(stop):
+        await run_forever(stop)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(run_forever())
+    asyncio.run(_run())
 
 
 if __name__ == "__main__":

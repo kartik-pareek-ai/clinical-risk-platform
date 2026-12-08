@@ -10,3 +10,5 @@ configMapGenerator:
       - 01-roles.sh
       - 02-schema.sql
       - 03-outbox.sql
+      - 04-score-audit.sql
+      - 05-outbox-publish-lease.sql

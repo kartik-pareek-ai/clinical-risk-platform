@@ -39,3 +39,9 @@ def test_missing_value_quantity_ignored():
     o = {"resourceType": "Observation", "id": "o1",
          "code": {"coding": [{"code": "8867-4"}]}}
     assert observation_to_feature(o) is None
+
+
+def test_malformed_coding_and_nonfinite_vital_do_not_reach_scorer():
+    invalid_code = obs("o1", ["8867-4"], 90, "2026-01-01T00:00:00Z")
+    infinite = obs("o2", "59408-5", "inf", "2026-01-01T00:00:00Z")
+    assert build_feature_vector([invalid_code, infinite]) == {}

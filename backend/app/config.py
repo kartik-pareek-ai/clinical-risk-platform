@@ -1,4 +1,8 @@
 from functools import lru_cache
+from typing import Literal
+from urllib.parse import quote, urlsplit
+
+from pydantic import Field, model_validator
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -30,6 +34,7 @@ class Settings(BaseSettings):
     oidc_audience: str = "clinical-risk-api"
     oidc_client_id: str = "clinical-risk-web"
     dev_static_token: str = ""
+    cors_allowed_origins: list[str] = []
 
     sas_viya_base_url: str = ""
     sas_viya_user_token: str = ""
@@ -57,19 +62,19 @@ class Settings(BaseSettings):
     hot_path_scorer: str = "auto"
     drift_baseline_path: str = ""   # defaults to models/sepsis_baseline.json
     drift_min_samples: int = 30
-    scoring_batch_size: int = 50
-    scoring_batch_window_ms: int = 3000
+    scoring_batch_size: int = Field(default=50, gt=0)
+    scoring_batch_window_ms: int = Field(default=3000, ge=0, le=30000)
     sas_call_timeout_ms: int = 8000
     sas_breaker_failure_threshold: int = 5
     sas_breaker_reset_timeout_s: int = 30
 
     onnx_sepsis_model_path: str = "/models/sepsis_tier_a.onnx"
-    onnx_readmission_model_path: str = ""
     # Optional operator-pinned SHA-256 of the ONNX artifact. When set,
     # the artifact is verified at load and a mismatch refuses to load.
     onnx_model_sha256: str = ""
     tier_a_alert_threshold: float = 0.5
     score_audit_log_path: str = "logs/scoring_audit.jsonl"
+    score_audit_backend: Literal["postgres", "jsonl"] = "postgres"
 
     kms_provider: str = "local"  # local | aws | azure
     local_kek: str = ""           # "2:material" sets current KEK version 2
@@ -87,6 +92,43 @@ class Settings(BaseSettings):
     # client IP). Set 0 to disable — only for trusted internal use.
     rate_limit_requests_per_minute: int = 120
 
+    @model_validator(mode="after")
+    def validate_browser_and_identity_settings(self) -> "Settings":
+        def split(value: str):
+            if not value or any(ch.isspace() or ord(ch) < 32 for ch in value):
+                raise ValueError("invalid URL")
+            parsed = urlsplit(value)
+            if not parsed.hostname or parsed.username is not None or parsed.fragment:
+                raise ValueError("invalid URL")
+            _ = parsed.port  # Validate a supplied port, including its range.
+            return parsed
+
+        if self.oidc_jwks_url:
+            try:
+                url = split(self.oidc_jwks_url)
+                dev_loopback = (
+                    not self.is_production and url.scheme == "http"
+                    and url.hostname in {"localhost", "127.0.0.1", "::1"}
+                )
+                if url.scheme != "https" and not dev_loopback:
+                    raise ValueError("insecure scheme")
+            except ValueError:
+                raise ValueError("OIDC_JWKS_URL must use HTTPS (HTTP loopback is allowed in dev/test)") from None
+
+        for origin in self.cors_allowed_origins:
+            try:
+                url = split(origin)
+                if (
+                    url.scheme not in {"https", "http"}
+                    or (self.is_production and url.scheme != "https")
+                    or origin != f"{url.scheme}://{url.netloc}"
+                    or "*" in url.netloc or "\\" in url.netloc
+                ):
+                    raise ValueError("not an explicit browser origin")
+            except ValueError:
+                raise ValueError("CORS_ALLOWED_ORIGINS must contain explicit origins (HTTPS in production)") from None
+        return self
+
     @property
     def is_production(self) -> bool:
         # Anything not explicitly dev/test is treated as production so a
@@ -97,8 +139,6 @@ class Settings(BaseSettings):
     def dsn(self) -> str:
         if self.database_url:
             return self.database_url
-        from urllib.parse import quote
-
         app_password = self.postgres_app_password or self.postgres_password
         user = quote(self.postgres_user, safe="")
         password = quote(app_password, safe="")
@@ -111,7 +151,7 @@ class Settings(BaseSettings):
     def redis_dsn(self) -> str:
         if self.redis_url:
             return self.redis_url
-        auth = f":{self.redis_password}@" if self.redis_password else ""
+        auth = f":{quote(self.redis_password, safe='')}@" if self.redis_password else ""
         return f"redis://{auth}{self.redis_host}:{self.redis_port}/0"
 
 

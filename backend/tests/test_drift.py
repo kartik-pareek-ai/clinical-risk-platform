@@ -159,6 +159,7 @@ def drift_client(tmp_path):
     settings = Settings(
         _env_file=None,
         app_env="test",
+        score_audit_backend="jsonl",
         score_audit_log_path=str(tmp_path / "audit.jsonl"),
         drift_baseline_path=str(baseline_path),
         drift_min_samples=10,

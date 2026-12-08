@@ -27,11 +27,12 @@ data:
   TIER_A_ALERT_THRESHOLD: "0.5"
   SAS_CAS_HTTP_PATH: /cas-shared-default-http/
   SAS_MODEL_REPOSITORY_PATH: /modelRepository
-  SAS_VIYA_SCORE_ACTIONSET: astin
-  SAS_VIYA_SCORE_ACTION: runAstinScore
+  SAS_VIYA_SCORE_ACTIONSET: astore
+  SAS_VIYA_SCORE_ACTION: score
   SAS_VIYA_SCORE_CASLIB: CASUSER
 
   SCORE_AUDIT_LOG_PATH: /srv/logs/scoring_audit.jsonl
+  SCORE_AUDIT_BACKEND: postgres
   DRIFT_BASELINE_PATH: /models/sepsis_baseline.json
   DRIFT_MIN_SAMPLES: "30"
 

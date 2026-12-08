@@ -53,17 +53,15 @@ First Postgres boot runs `backend/db/init/*` (mounted via the `db-init`
 ConfigMap) to create the `app`/`audit_writer`/`phi_reader` roles, the
 RLS schema, and the outbox tables.
 
-**Existing databases:** `db/init/*` only runs on first boot. After
-upgrading, apply pending migrations in order as the schema owner, e.g.:
+**Existing databases:** `db/init/*` only runs on first boot. Before
+rolling out new pods, apply migrations from the checked-out repository
+as the schema owner from a machine with DB access:
 
 ```bash
-kubectl -n clinical-risk exec -i deploy/postgres -- \
-  psql -U postgres -d clinical_risk \
-  < backend/db/migrations/003_risk_scores_event_dedupe.sql
+python scripts/migrate_db.py  # configure OWNER_DATABASE_URL or libpq env first
 ```
 
-(or run `psql "$OWNER_DATABASE_URL" -f backend/db/migrations/<file>.sql`
-from a machine with DB access). The scoring worker refuses to start
+The scoring worker refuses to start
 until `risk_scores_event_dedupe` exists, so a missed migration stops
 consumption rather than silently dropping scores.
 
@@ -75,9 +73,10 @@ consumption rather than silently dropping scores.
 - **Tier-B Viya:** set `SAS_VIYA_BASE_URL` + `SAS_VIYA_USER_TOKEN` in
   the Secret (or ConfigMap) — `HOT_PATH_SCORER=auto` activates live CAS
   scoring with automatic ONNX fallback.
-- **Audit durability:** the scoring JSONL lives on the `auditlogs` PVC;
-  the authoritative Part-11 trail is the Postgres hash-chained
-  `audit_log` table.
+- **Audit durability:** Postgres stores scoring evidence by default.
+  The `auditlogs` PVC preserves legacy JSONL history for import or
+  compatibility mode. The hash-chained `audit_log` is separate.
+  See the [operations runbook](../../docs/OPERATIONS_RUNBOOK.md).
 - **Secrets:** for real clusters use External Secrets Operator, Vault,
   or Sealed Secrets — the single `clinical-risk-secrets` Secret is the
   only coupling point.

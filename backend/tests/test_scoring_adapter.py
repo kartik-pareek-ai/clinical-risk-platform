@@ -8,14 +8,14 @@ from app.sas.factory import get_scoring_adapter
 
 def high_risk_row():
     return {"features": {
-        "heart_rate": 130, "respiratory_rate": 30, "systolic_bp": 85,
+        "systolic_bp": 85,
         "temperature": 39.2, "spo2": 88, "wbc": 18.0,
     }}
 
 
 def low_risk_row():
     return {"features": {
-        "heart_rate": 72, "respiratory_rate": 14, "systolic_bp": 125,
+        "systolic_bp": 125,
         "temperature": 36.8, "spo2": 99, "wbc": 7.0,
     }}
 
@@ -70,6 +70,6 @@ def test_mock_score_batch_async():
         results = await adapter.score_batch([high_risk_row(), low_risk_row()])
         assert len(results) == 2
         assert results[0].score > results[1].score
-        assert results[0].model_version == "0.1.0"
+        assert results[0].model_version == "0.2.0"
 
     asyncio.run(run())

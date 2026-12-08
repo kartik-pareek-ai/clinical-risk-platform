@@ -2,10 +2,11 @@
 
 [![CI](https://github.com/kartik-pareek-ai/clinical-risk-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/kartik-pareek-ai/clinical-risk-platform/actions/workflows/ci.yml)
 
-Multi-tenant healthcare analytics and clinical decision support platform.
-Real-time sepsis early-warning and 30-day readmission risk scoring with
-explainable-AI reason codes, built for HIPAA / GDPR / FDA 21 CFR Part 11
-environments.
+Multi-tenant healthcare analytics and clinical decision support prototype
+with real-time sepsis scoring and explainable reason codes. The bundled
+dataset and thresholds have not been clinically validated. Readmission
+scoring is planned and is not served by the platform. See
+[production readiness](docs/PRODUCTION_READINESS.md).
 
 ## What it does
 
@@ -16,10 +17,11 @@ environments.
   explainability, and a `request_id` on every call.
 - **Two-tier scoring** — Tier-A runs a local ONNX Runtime model
   (a scikit-learn baseline trained by `models/export_onnx.py`, or a
-  SAS-exported artifact dropped in at the same path); Tier-B performs
-  live SAS Viya/CAS scoring with a
+  SAS-exported artifact dropped in at the same path); Tier-B targets
+  SAS Viya/CAS scoring with a
   circuit breaker and safe fallback to the SAS export priors
-  (`0.974` / `0.026`) — it never fabricates a score.
+  (`0.974` / `0.026`). Live REST scoring with a compatible ASTORE
+  remains unverified.
 - **FHIR R4 native** — ingests `Bundle`/`Observation` resources with
   LOINC-coded vitals and returns FHIR `RiskAssessment` resources
   alongside the SAS payload.
@@ -128,6 +130,9 @@ Returns the SAS output schema (`P_SEPSIS_ONSET0/1`, `EM_EVENTPROBABILITY`,
 `EM_PROBABILITY`, `I_SEPSIS_ONSET`, `EM_CLASSIFICATION`) plus
 `TIER_A_ALERT`, `explainability` (per-vital attribution), and
 `request_id`. Missing/invalid vitals → fallback priors 0.974/0.026.
+`P_SEPSIS_ONSET1` and `EM_EVENTPROBABILITY` are the event probability;
+`EM_PROBABILITY` is the predicted class's probability, including when
+the predicted class is no sepsis.
 
 **`POST /api/v1/fhir/score`** — same scoring for FHIR R4 input. Accepts a
 single `Observation` or a `Bundle` of Observations with LOINC-coded
@@ -149,7 +154,9 @@ curl -X POST http://localhost:8000/api/v1/fhir/score \
 
 **`GET /api/v1/audit/scores`** — paginated scoring-audit feed
 (clinician, admin). `?limit=` (≤200), `?offset=`, `?alert_only=true`.
-Newest first, scoped to the caller's tenant.
+Newest first, scoped to the caller's tenant. Postgres stores the feed
+and drift history by default. Existing installations should follow the
+[upgrade and import steps](docs/OPERATIONS_RUNBOOK.md) before switching.
 
 **`GET /api/v1/drift/sepsis`** — data/prediction drift report
 (clinician, admin). `?window=` (10–5000, default 500) compares the

@@ -64,3 +64,12 @@ def test_non_string_resource_type_rejected():
 def test_patient_self_reference():
     out = validate_bundle(make_bundle([patient("p9")]))
     assert out[0].patient_ref == "p9"
+
+
+def test_medication_statement_is_linked_to_patient():
+    [statement] = validate_bundle(make_bundle([{
+        "resourceType": "MedicationStatement",
+        "id": "ms1",
+        "subject": {"reference": "Patient/p1"},
+    }]))
+    assert statement.patient_ref == "p1"

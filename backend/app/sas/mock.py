@@ -11,14 +11,13 @@ import time
 from typing import Any
 
 from app.sas.base import ScoreResult, risk_band
+from app.sas.feature_contract import SEPSIS_TASK
 
 _FEATURE_WEIGHTS = {
-    "heart_rate": 0.22,
-    "respiratory_rate": 0.20,
-    "systolic_bp": 0.18,    # contribution inverts value: lower BP → higher contrib
-    "temperature": 0.15,
-    "spo2": 0.15,           # contribution inverts value: lower SpO2 → higher contrib
-    "wbc": 0.10,
+    "systolic_bp": 0.31,    # contribution inverts value: lower BP → higher contrib
+    "temperature": 0.26,
+    "spo2": 0.26,           # contribution inverts value: lower SpO2 → higher contrib
+    "wbc": 0.17,
 }
 
 
@@ -31,8 +30,6 @@ def _score_one(row: dict[str, Any]) -> tuple[float, list[dict[str, Any]]]:
     feats = _features(row)
     # Normalize each feature to a 0..1 contribution.
     contribs: dict[str, float] = {
-        "heart_rate": min(max((feats["heart_rate"] - 60) / 60, 0.0), 1.0),
-        "respiratory_rate": min(max((feats["respiratory_rate"] - 12) / 20, 0.0), 1.0),
         "systolic_bp": min(max((100 - feats["systolic_bp"]) / 60, 0.0), 1.0),
         "temperature": min(max((feats["temperature"] - 36.5) / 3.0, 0.0), 1.0),
         "spo2": min(max((98 - feats["spo2"]) / 10, 0.0), 1.0),
@@ -58,8 +55,10 @@ class MockScoringAdapter:
     model_id = "sepsis-mock-v0"
 
     async def score_batch(
-        self, rows: list[dict[str, Any]], task: str = "sepsis_early_warning"
+        self, rows: list[dict[str, Any]], task: str = SEPSIS_TASK
     ) -> list[ScoreResult]:
+        if task != SEPSIS_TASK:
+            raise ValueError(f"Unsupported scoring task: {task}")
         out: list[ScoreResult] = []
         for row in rows:
             start = time.perf_counter()
@@ -68,7 +67,7 @@ class MockScoringAdapter:
             out.append(
                 ScoreResult(
                     model_id=self.model_id,
-                    model_version="0.1.0",
+                    model_version="0.2.0",
                     score=score,
                     risk_band=risk_band(score),
                     reason_codes=reasons,

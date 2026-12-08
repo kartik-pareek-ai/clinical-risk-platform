@@ -90,6 +90,7 @@ spec:
     metadata:
       labels: { app: relay }
     spec:
+      terminationGracePeriodSeconds: 90
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -129,6 +130,7 @@ spec:
     metadata:
       labels: { app: sealer }
     spec:
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -168,6 +170,7 @@ spec:
     metadata:
       labels: { app: worker }
     spec:
+      terminationGracePeriodSeconds: 90
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

@@ -35,11 +35,16 @@ async def health() -> dict[str, Any]:
 async def ready() -> dict[str, Any]:
     from fastapi import HTTPException
 
+    from app.config import get_settings
     from app.db.pool import get_pool
     from app.db.redis_client import get_redis
 
     try:
-        await get_pool().fetchval("SELECT 1")
+        if get_settings().score_audit_backend == "postgres":
+            if not await get_pool().fetchval("SELECT to_regclass('public.score_audit_entries') IS NOT NULL"):
+                raise RuntimeError("scoring audit migration required")
+        else:
+            await get_pool().fetchval("SELECT 1")
         await get_redis().ping()
     except Exception as exc:
         raise HTTPException(status_code=503, detail="dependencies not ready") from exc

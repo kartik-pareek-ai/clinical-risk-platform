@@ -18,6 +18,7 @@ SUPPORTED_RESOURCES = {
     "DiagnosticReport",
     "Encounter",
     "MedicationRequest",
+    "MedicationStatement",
     "Condition",
     "Procedure",
     "DocumentReference",
