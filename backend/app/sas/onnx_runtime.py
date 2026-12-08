@@ -13,6 +13,7 @@ from typing import Any
 
 from app.config import Settings
 from app.sas.base import ScoreResult, risk_band
+from app.sas.feature_contract import P1_FALLBACK, SEPSIS_FEATURES, SEPSIS_TASK
 from app.sas.model_artifact import (
     artifact_version,
     read_verified_artifact,
@@ -23,13 +24,15 @@ from app.sas.model_artifact import (
 class OnnxScoringAdapter:
     """Loads an ONNX model lazily; optional until artifacts are mounted."""
 
-    def __init__(self, settings: Settings, task: str = "sepsis_early_warning"):
+    def __init__(self, settings: Settings, task: str = SEPSIS_TASK):
+        if task != SEPSIS_TASK:
+            raise ValueError(f"Unsupported scoring task: {task}")
         self.settings = settings
         self.task = task
         self._session = None
         self.model_id = "sepsis-onnx"
         self.model_version = "0.1.0"
-        path = settings.onnx_sepsis_model_path if task == "sepsis_early_warning" else settings.onnx_readmission_model_path
+        path = settings.onnx_sepsis_model_path
         self.model_path = path
         self.available = bool(path and os.path.exists(path))
         # Integrity + provenance are resolved at load; a bad pinned
@@ -97,8 +100,8 @@ class OnnxScoringAdapter:
                 results.append(ScoreResult(
                     model_id=self.model_id,
                     model_version=self.model_version,
-                    score=_P1_FALLBACK,
-                    risk_band=risk_band(_P1_FALLBACK),
+                    score=P1_FALLBACK,
+                    risk_band=risk_band(P1_FALLBACK),
                     reason_codes=[{
                         "code": "fallback_missing_vitals",
                         "detail": "incomplete feature vector; SAS fallback priors applied",
@@ -138,8 +141,4 @@ class OnnxScoringAdapter:
 # Matches the SAS Model Manager export contract (dmcas_scoreinputs.json):
 # ["SPO2", "SYSTOLIC_BP", "TEMPERATURE", "WBC"] mapped to the lowercase
 # keys produced by app.fhir.features. Order is significant.
-_FEATURE_ORDER = ["spo2", "systolic_bp", "temperature", "wbc"]
-
-# Class-prior fallbacks from the SAS export when vitals are incomplete.
-_P0_FALLBACK = 0.974
-_P1_FALLBACK = 0.026
+_FEATURE_ORDER = SEPSIS_FEATURES

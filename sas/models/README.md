@@ -33,6 +33,6 @@ ONNX artifact for the Tier-A hot path, and produce drift summaries.
    `models/sepsis_tier_a.onnx` **before** `docker compose build`.
 5. `sepsis_drift_report.sas` weekly, or rely on `GET /api/v1/drift/sepsis`.
 
-> Model promotion is a human approval step in SAS Model Manager — there
-> is intentionally **no** `/api/v1/admin/models/promote` endpoint yet
-> (tracked in `docs/PRODUCTION_GAP_ANALYSIS.md`, finding B3).
+> SAS Model Manager promotion remains a separate human approval step.
+> `POST /api/v1/models/{id}/promote` updates the audited Postgres
+> registry; it does not publish or change an ASTORE in SAS.

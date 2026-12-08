@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from app.auth.oidc import Principal, require_role
 from app.config import Settings, get_settings
 from app.sas.hot_path import HotPathScorer, SyncScorer
-from app.services.score_audit import ScoreAuditor
+from app.services.score_audit import PostgresScoreAuditor, ScoreAuditor, ScoreAuditStore
 
 router = APIRouter()
 
@@ -54,8 +54,10 @@ def get_scorer(request: Request) -> SyncScorer:
         return scorer
 
 
-def get_auditor(settings: Settings = Depends(get_settings)) -> ScoreAuditor:
-    return ScoreAuditor(settings.score_audit_log_path)
+def get_auditor(settings: Settings = Depends(get_settings)) -> ScoreAuditStore:
+    if settings.score_audit_backend == "jsonl":
+        return ScoreAuditor(settings.score_audit_log_path)
+    return PostgresScoreAuditor()
 
 
 def _normalize(payload: dict[str, Any]) -> dict[str, Any]:
@@ -73,7 +75,7 @@ async def score_patient(
     request: Request,
     principal: Principal = Depends(require_role("clinician", "admin", "integration")),
     scorer: SyncScorer = Depends(get_scorer),
-    auditor: ScoreAuditor = Depends(get_auditor),
+    auditor: ScoreAuditStore = Depends(get_auditor),
 ) -> dict[str, Any]:
     # Stream-read with a hard byte cap — a score request is a handful of
     # vitals, so anything large is either abuse or a mistake.

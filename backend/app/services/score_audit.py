@@ -1,20 +1,26 @@
-"""Structured audit logging for scoring requests.
-
-Appends one JSON object per line to a JSONL file — a tamper-evident
-local record of every /score call (timestamp, model version, inputs,
-outputs, fallback status). The authoritative Part-11 audit trail
-remains the hash-chained Postgres audit_log; this file is the
-request/response evidence layer for the synchronous scoring API.
-"""
+"""Append-only scoring evidence, separate from the hash-chained audit log."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
+import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
+from uuid import UUID
+
+from app.db.pool import tenant_conn
+
+
+class ScoreAuditStore(Protocol):
+    async def record(self, entry: dict[str, Any]) -> None: ...
+
+    async def page(self, tenant_id: str, limit: int, offset: int, alert_only: bool): ...
+
+    async def recent(self, tenant_id: str, limit: int): ...
 
 
 def _sanitize(value: Any) -> Any:
@@ -31,6 +37,7 @@ def _sanitize(value: Any) -> Any:
 
 
 class ScoreAuditor:
+    """Legacy JSONL storage for compatibility during the migration."""
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
 
@@ -44,8 +51,27 @@ class ScoreAuditor:
 
     def _append(self, line: str) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "a", encoding="utf-8") as f:
+        def private_opener(path, flags):
+            return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+
+        with open(self.path, "a", encoding="utf-8", opener=private_opener) as f:
+            if hasattr(os, "fchmod") and os.fstat(f.fileno()).st_mode & 0o077:
+                os.fchmod(f.fileno(), 0o600)
             f.write(line)
+
+    async def page(self, tenant_id: str, limit: int, offset: int, alert_only: bool):
+        entries = await asyncio.to_thread(self.read_tail)
+        filtered = [
+            entry for entry in entries if entry.get("tenant_id") == tenant_id
+            and (not alert_only or entry.get("tier_a_alert"))
+        ]
+        filtered.sort(key=lambda entry: str(entry.get("ts", "")), reverse=True)
+        return filtered[offset:offset + limit], len(filtered)
+
+    async def recent(self, tenant_id: str, limit: int):
+        return await asyncio.to_thread(
+            self.read_tail_filtered, lambda e: e.get("tenant_id") == tenant_id, limit
+        )
 
     def read_all(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -139,3 +165,52 @@ class ScoreAuditor:
                 pass
         matches.reverse()
         return matches
+
+
+class PostgresScoreAuditor:
+    async def record(self, entry: dict[str, Any]) -> None:
+        await self.insert({"ts": datetime.now(timezone.utc).isoformat(), **entry})
+
+    async def insert(self, entry: dict[str, Any]) -> None:
+        # The same record can be imported twice without changing the feed.
+        tenant_id = str(UUID(entry["tenant_id"]))
+        ts = datetime.fromisoformat(entry["ts"])
+        if ts.utcoffset() is None:
+            raise ValueError("audit timestamp must have a timezone")
+        payload = json.dumps(_sanitize(entry), sort_keys=True, separators=(",", ":"), default=str)
+        async with tenant_conn(tenant_id) as conn:
+            await conn.execute(
+                """
+                INSERT INTO score_audit_entries (tenant_id, recorded_at, alert, record_hash, entry)
+                VALUES ($1, $2, $3, $4, $5::jsonb)
+                ON CONFLICT (tenant_id, record_hash) DO NOTHING
+                """,
+                tenant_id, ts, entry.get("tier_a_alert") is True,
+                hashlib.sha256(payload.encode()).hexdigest(), payload,
+            )
+
+    async def page(self, tenant_id: str, limit: int, offset: int, alert_only: bool):
+        # SQL predicate is a constant chosen here, which lets PostgreSQL
+        # use the partial index even when using prepared statements.
+        condition = "tenant_id = $1 AND alert" if alert_only else "tenant_id = $1"
+        async with tenant_conn(tenant_id) as conn:
+            row = await conn.fetchrow(
+                f"""
+                SELECT (SELECT count(*) FROM score_audit_entries WHERE {condition}) AS total,
+                       ARRAY(SELECT entry FROM score_audit_entries WHERE {condition}
+                             ORDER BY recorded_at DESC, id DESC LIMIT $2 OFFSET $3) AS entries
+                """,
+                tenant_id, limit, offset,
+            )
+        return [json.loads(entry) for entry in row["entries"]], row["total"]
+
+    async def recent(self, tenant_id: str, limit: int):
+        async with tenant_conn(tenant_id) as conn:
+            rows = await conn.fetch(
+                """
+                SELECT entry FROM score_audit_entries
+                WHERE tenant_id = $1 ORDER BY recorded_at DESC, id DESC LIMIT $2
+                """,
+                tenant_id, limit,
+            )
+        return [json.loads(row["entry"]) for row in reversed(rows)]

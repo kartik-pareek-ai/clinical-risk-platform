@@ -26,19 +26,12 @@ from app.auth.oidc import Principal, require_role
 from app.config import Settings, get_settings
 from app.fhir.features import build_feature_vector
 from app.fhir.validator import MAX_PAYLOAD_BYTES
+from app.sas.feature_contract import SEPSIS_FEATURES
 from app.sas.hot_path import SyncScorer
 from app.security import tokenizer
-from app.services.score_audit import ScoreAuditor
+from app.services.score_audit import ScoreAuditStore
 
 router = APIRouter()
-
-# Lowercase feature names → canonical SAS contract columns.
-_SAS_VITAL_MAP = {
-    "spo2": "SPO2",
-    "systolic_bp": "SYSTOLIC_BP",
-    "temperature": "TEMPERATURE",
-    "wbc": "WBC",
-}
 
 _FHIR_SYSTEM = "https://clinical-risk-platform/sas"
 _PROBABILITY_SYSTEM = "http://terminology.hl7.org/CodeSystem/risk-assessment-probability"
@@ -309,7 +302,7 @@ async def fhir_score(
     request: Request,
     principal: Principal = Depends(require_role("clinician", "admin", "integration")),
     scorer: SyncScorer = Depends(get_scorer),
-    auditor: ScoreAuditor = Depends(get_auditor),
+    auditor: ScoreAuditStore = Depends(get_auditor),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     chunks: list[bytes] = []
@@ -388,8 +381,8 @@ async def fhir_score(
         ) or None
         features = build_feature_vector(obs_list)
         vitals = {
-            sas_name: features[lower_name]
-            for lower_name, sas_name in _SAS_VITAL_MAP.items()
+            lower_name.upper(): features[lower_name]
+            for lower_name in SEPSIS_FEATURES
             if lower_name in features
         }
         patient_token = tokenizer.patient_token(

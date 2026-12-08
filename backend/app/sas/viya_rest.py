@@ -47,6 +47,7 @@ import httpx
 
 from app.config import Settings
 from app.sas.base import ScoreResult, risk_band
+from app.sas.feature_contract import SEPSIS_TASK
 
 log = logging.getLogger(__name__)
 
@@ -271,7 +272,7 @@ class ViyaRestAdapter:
             pass
 
     async def score_batch(
-        self, rows: list[dict[str, Any]], task: str = "sepsis_early_warning"
+        self, rows: list[dict[str, Any]], task: str = SEPSIS_TASK
     ) -> list[ScoreResult]:
         """Upload a micro-batch to CAS and run the configured scoring
         action (default `astore.score`). Action argument names follow
@@ -279,6 +280,8 @@ class ViyaRestAdapter:
         SAS_VIYA_SCORE_EXTRA_ARGS (JSON object) is merged into the
         action args last so operators can correct the payload without
         a code change."""
+        if task != SEPSIS_TASK:
+            raise ValueError(f"Unsupported scoring task: {task}")
         if not self.settings.sas_viya_user_token:
             raise RuntimeError("SAS_VIYA_USER_TOKEN not configured")
 

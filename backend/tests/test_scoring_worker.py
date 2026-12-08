@@ -1,7 +1,15 @@
 """Unit tests for scoring_worker pending-message reclaim (B4)."""
 
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
+
 import pytest
 
+from app.config import Settings
+from app.sas.base import ScoreResult
+from app.security.envelope import sign_envelope
 from app.workers import scoring_worker as sw
 
 
@@ -22,29 +30,24 @@ class FakeRedis:
     async def xack(self, stream, group, *ids):
         self.acked.append(ids)
 
-    async def xadd(self, name, fields):
-        self.dlq_writes.append((name, fields))
+    async def eval(self, script, count, stream, name, group, mid, idle, deliveries, payload, error):
+        self.dlq_writes.append((name, {"stream_id": mid, "payload": payload, "error": error}))
+        await self.xack(stream, group, mid)
 
 
 @pytest.fixture
-def patched_dlq(monkeypatch):
-    """Route _dlq's get_redis() to a shared fake so xadd is observable."""
-    fake = FakeRedis()
-
-    def fake_get_redis():
-        return fake
-
-    monkeypatch.setattr(sw, "get_redis", fake_get_redis)
-    return fake
+def patched_dlq():
+    return FakeRedis()
 
 
 @pytest.mark.asyncio
 async def test_reclaim_returns_claimed_entries():
-    r = FakeRedis(claim_result=("0-0", [
+    r = FakeRedis(claim_result=("3-0", [
         ("1-1", {"event": "{}"}),
         ("2-1", {"event": "{}"}),
     ]))
-    out = await sw._reclaim_pending(r, "score:t1")
+    cursor, out = await sw._reclaim_pending(r, "score:t1")
+    assert cursor == "3-0"
     assert out == [("1-1", {"event": "{}"}), ("2-1", {"event": "{}"})]
 
 
@@ -54,7 +57,7 @@ async def test_reclaim_empty_on_error():
         async def xautoclaim(self, *a, **k):
             raise RuntimeError("redis down")
 
-    assert await sw._reclaim_pending(Boom(), "s") == []
+    assert await sw._reclaim_pending(Boom(), "s", "1-0") == ("1-0", [])
 
 
 @pytest.mark.asyncio
@@ -91,3 +94,57 @@ async def test_purge_skips_low_delivery(patched_dlq):
     await sw._purge_poison_pending(patched_dlq, "s", "t1")
     assert patched_dlq.dlq_writes == []
     assert patched_dlq.acked == []
+
+
+@pytest.mark.asyncio
+async def test_transient_failure_retries_only_scoreable_messages(monkeypatch):
+    r = FakeRedis()
+    adapter = AsyncMock()
+    score = ScoreResult("test", "1", 0.3, "low")
+    adapter.score_batch.side_effect = [RuntimeError("temporary outage"), [score]]
+    persist = AsyncMock(return_value=1)
+    audit = AsyncMock()
+
+    @asynccontextmanager
+    async def tenant_conn(_):
+        yield object()
+
+    monkeypatch.setattr(sw, "tenant_conn", tenant_conn)
+    monkeypatch.setattr(sw, "_persist_scores", persist)
+    monkeypatch.setattr(sw.audit_mod, "append_audit", audit)
+
+    def message(mid, features):
+        event = {"event_id": mid, "patient_tokens": ["pt"], "features": {"pt": features}}
+        return mid, {"event": json.dumps(sign_envelope("key", event))}
+
+    scoreable = message("3-0", {
+        "heart_rate": 80, "spo2": 96, "temperature": 37, "wbc": 10, "systolic_bp": 120,
+    })
+    await sw._process_entries(
+        r, "ingest:t", "t",
+        [("1-0", {"event": "[]"}), message("2-0", {}), scoreable],
+        adapter, Settings(), "key",
+    )
+    assert r.acked == [("1-0",), ("2-0",)]
+    assert len(r.dlq_writes) == 1
+    persist.assert_not_awaited()
+    await sw._process_entries(r, "ingest:t", "t", [scoreable], adapter, Settings(), "key")
+    assert r.acked[-1] == ("3-0",)
+    assert len(r.dlq_writes) == 1
+    assert set(adapter.score_batch.call_args.args[0][0]["features"]) == set(sw.SEPSIS_FEATURES)
+    audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_returns_batch_already_read_without_next_read():
+    r = AsyncMock()
+    stop = asyncio.Event()
+
+    async def read(*_, **__):
+        stop.set()
+        return [("s", [("1-0", {"event": "{}"})])]
+
+    r.xreadgroup.side_effect = read
+    assert await sw._read_batch(r, "s", Settings(), stop) == [("1-0", {"event": "{}"})]
+    assert await sw._read_batch(r, "s", Settings(), stop) == []
+    r.xreadgroup.assert_awaited_once()

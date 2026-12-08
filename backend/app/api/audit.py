@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
+from app.api.score import get_auditor
 from app.auth.oidc import Principal, require_role
-from app.config import Settings, get_settings
 from app.db.pool import tenant_conn
 from app.security.audit import verify_chain
-from app.services.score_audit import ScoreAuditor
+from app.services.score_audit import ScoreAuditStore
 
 router = APIRouter()
 
@@ -29,26 +28,13 @@ async def audit_verify(
 @router.get("/audit/scores")
 async def audit_scores(
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=2**63 - 1),
     alert_only: bool = Query(default=False),
     principal: Principal = Depends(require_role("clinician", "admin")),
-    settings: Settings = Depends(get_settings),
+    auditor: ScoreAuditStore = Depends(get_auditor),
 ) -> dict[str, Any]:
-    """Paginated scoring-audit feed for the clinical dashboard.
-
-    Reads the JSONL scoring audit (newest first), scoped to the caller's
-    tenant. Bounded tail-read keeps memory flat as the log grows.
-    """
-    auditor = ScoreAuditor(settings.score_audit_log_path)
-    entries = await asyncio.to_thread(auditor.read_tail)
-    tenant_entries = [
-        e for e in entries if e.get("tenant_id") == principal.tenant_id
-    ]
-    if alert_only:
-        tenant_entries = [e for e in tenant_entries if e.get("tier_a_alert")]
-    tenant_entries.sort(key=lambda e: str(e.get("ts", "")), reverse=True)
-    total = len(tenant_entries)
-    page = tenant_entries[offset : offset + limit]
+    """Paginated score evidence for the caller's tenant, newest first."""
+    page, total = await auditor.page(principal.tenant_id, limit, offset, alert_only)
     return {
         "entries": page,
         "count": len(page),

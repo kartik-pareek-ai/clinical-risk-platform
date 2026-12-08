@@ -8,6 +8,7 @@ Latest-value-wins is enforced by clinical time (`effectiveDateTime` /
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from math import isfinite
 from typing import Any
 
 LOINC_MAP = {
@@ -49,19 +50,26 @@ def _clinical_time(resource: dict[str, Any]) -> datetime:
 
 
 def observation_to_feature(resource: dict[str, Any]) -> tuple[str, float, datetime] | None:
+    concept = resource.get("code")
+    codings = concept.get("coding") if isinstance(concept, dict) else None
+    if not isinstance(codings, list):
+        return None
     code = None
-    for coding in (resource.get("code", {}) or {}).get("coding", []) or []:
-        if isinstance(coding, dict) and coding.get("code") in LOINC_MAP:
-            code = coding["code"]
+    for coding in codings:
+        value = coding.get("code") if isinstance(coding, dict) else None
+        if isinstance(value, str) and value in LOINC_MAP:
+            code = value
             break
     if code is None:
         return None
     value = resource.get("valueQuantity")
-    if not isinstance(value, dict) or "value" not in value:
+    if not isinstance(value, dict) or "value" not in value or isinstance(value["value"], bool):
         return None
     try:
         number = float(value["value"])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not isfinite(number):
         return None
     name = LOINC_MAP[code]
     if name == "temperature":
@@ -75,7 +83,7 @@ def observation_to_feature(resource: dict[str, Any]) -> tuple[str, float, dateti
             not unit_code and label in ("[degf]", "degf", "fahrenheit", "°f")
         )
         if is_fahrenheit:
-            number = (number - 32.0) * 5.0 / 9.0
+            number = (number - 32.0) * (5.0 / 9.0)
         elif unit_code and unit_code not in ("Cel", "[degC]"):
             return None
     return name, number, _clinical_time(resource)
